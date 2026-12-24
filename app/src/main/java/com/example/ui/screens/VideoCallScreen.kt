@@ -217,25 +217,27 @@ fun VideoCallScreen(
         }
     }
 
-    // Realistic Calling -> Ringing -> Connected timer with soft ringback tone
+    // Fast Calling -> Ringing -> Connected timer with brief off-thread ringback tone
     LaunchedEffect(Unit) {
-        val tone = try {
-            ToneGenerator(AudioManager.STREAM_VOICE_CALL, 38)
-        } catch (_: Exception) {
-            null
-        }
-        try {
-            callPhase = "Ringing…"
-            tone?.startTone(ToneGenerator.TONE_SUP_RINGTONE, 1400)
-            delay(1800)
-            tone?.stopTone()
-            callPhase = "Connected"
-        } finally {
-            try {
-                tone?.release()
+        callPhase = "Connecting…"
+        withContext(Dispatchers.Default) {
+            val tone = try {
+                ToneGenerator(AudioManager.STREAM_VOICE_CALL, 36)
             } catch (_: Exception) {
+                null
+            }
+            try {
+                tone?.startTone(ToneGenerator.TONE_SUP_RINGTONE, 300)
+                delay(350)
+                tone?.stopTone()
+            } finally {
+                try {
+                    tone?.release()
+                } catch (_: Exception) {
+                }
             }
         }
+        callPhase = "Connected"
         while (isActive) {
             delay(1000)
             elapsedSeconds += 1
@@ -268,7 +270,7 @@ fun VideoCallScreen(
                 )
                 if (record.state != AudioRecord.STATE_INITIALIZED) return@withContext
                 record.startRecording()
-                val buffer = ShortArray(512)
+                val buffer = ShortArray(256)
                 while (isActive) {
                     val read = record.read(buffer, 0, buffer.size)
                     if (read > 0) {
@@ -281,7 +283,7 @@ fun VideoCallScreen(
                         val normalized = (rms / 7000.0).toFloat().coerceIn(0f, 1f)
                         micLevel = normalized
                     }
-                    delay(70)
+                    delay(35)
                 }
             } catch (_: SecurityException) {
                 micLevel = 0f
@@ -701,7 +703,7 @@ private fun LiveVoiceWaveform(
                 }
                 val animatedHeight by animateFloatAsState(
                     targetValue = targetHeight,
-                    animationSpec = tween(durationMillis = 80),
+                    animationSpec = tween(durationMillis = 45),
                     label = "wave_bar"
                 )
                 Box(

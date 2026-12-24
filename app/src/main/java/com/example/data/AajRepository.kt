@@ -4,6 +4,7 @@ import com.example.crypto.EncryptionManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.util.UUID
@@ -73,7 +74,7 @@ class AajRepository(
                     deliveryStatus = entity.deliveryStatus
                 )
             }
-        }
+        }.flowOn(Dispatchers.Default)
 
     suspend fun ensureInitialized() = withContext(Dispatchers.IO) {
         val fingerprint = encryption.getOrCreateIdentityFingerprint()

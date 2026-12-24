@@ -10,6 +10,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -264,7 +265,11 @@ fun AajChatApp(
     val totalUnread = remember(conversations) { conversations.sumOf { it.unreadCount } }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        Crossfade(targetState = currentDestination, label = "destination_crossfade") { destination ->
+        Crossfade(
+            targetState = currentDestination,
+            animationSpec = tween(durationMillis = 100),
+            label = "destination_crossfade"
+        ) { destination ->
             when (destination) {
                 AppDestination.Home -> {
                     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {

@@ -242,34 +242,34 @@ class AajViewModel(private val repository: AajRepository) : ViewModel() {
         mediaUri: String? = null,
         mediaType: String? = null
     ) {
-        viewModelScope.launch {
-            val msgId = repository.sendEncryptedMessage(conversationId, text, mediaUri, mediaType)
-            val conv = conversations.value.firstOrNull { it.id == conversationId }
-            if (conv?.isMuted != true) {
-                val senderTitle = conv?.title ?: "Encrypted Chat"
-                when (mediaType) {
-                    "VOICE" -> if (privacyPrefs.value.notifyVoiceMessages) {
-                        _notificationEvents.tryEmit(
-                            AppNotificationEvent.VoiceMessageAlert(
-                                senderName = senderTitle,
-                                summaryText = text.ifBlank { "New voice message" },
-                                conversationId = conversationId
-                            )
+        val conv = conversations.value.firstOrNull { it.id == conversationId }
+        if (conv?.isMuted != true) {
+            val senderTitle = conv?.title ?: "Encrypted Chat"
+            when (mediaType) {
+                "VOICE" -> if (privacyPrefs.value.notifyVoiceMessages) {
+                    _notificationEvents.tryEmit(
+                        AppNotificationEvent.VoiceMessageAlert(
+                            senderName = senderTitle,
+                            summaryText = text.ifBlank { "New voice message" },
+                            conversationId = conversationId
                         )
-                    }
-                    null -> if (privacyPrefs.value.notifyTextMessages && text.isNotBlank()) {
-                        _notificationEvents.tryEmit(
-                            AppNotificationEvent.TextMessageAlert(
-                                senderName = senderTitle,
-                                messageText = text,
-                                conversationId = conversationId
-                            )
+                    )
+                }
+                null -> if (privacyPrefs.value.notifyTextMessages && text.isNotBlank()) {
+                    _notificationEvents.tryEmit(
+                        AppNotificationEvent.TextMessageAlert(
+                            senderName = senderTitle,
+                            messageText = text,
+                            conversationId = conversationId
                         )
-                    }
+                    )
                 }
             }
+        }
+        viewModelScope.launch {
+            val msgId = repository.sendEncryptedMessage(conversationId, text, mediaUri, mediaType)
             if (msgId != null && privacyPrefs.value.readReceiptsEnabled && mediaType != "CALL_VIDEO" && mediaType != "CALL_VOICE") {
-                delay(1400)
+                delay(250)
                 repository.markMessageRead(msgId)
             }
         }

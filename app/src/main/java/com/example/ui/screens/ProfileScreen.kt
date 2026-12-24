@@ -37,7 +37,9 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -208,11 +210,49 @@ fun ProfileScreen(
                         }
 
                         Spacer(Modifier.height(12.dp))
-                        Text(
-                            text = profile.displayName,
-                            style = MaterialTheme.typography.headlineMedium
-                        )
-                        Spacer(Modifier.height(4.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = currentProfile.displayName,
+                                style = MaterialTheme.typography.headlineMedium
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.Verified,
+                                contentDescription = "Owner verified badge",
+                                tint = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Surface(
+                            color = MaterialTheme.colorScheme.tertiaryContainer,
+                            shape = RoundedCornerShape(50.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.55f)),
+                            modifier = Modifier.testTag("profile_owner_badge")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.WorkspacePremium,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.tertiary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = "Owner",
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
                         Surface(
                             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
                             shape = RoundedCornerShape(50.dp),
@@ -224,14 +264,14 @@ fun ProfileScreen(
                                 horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
                                 Icon(
-                                    imageVector = if (profile.identityType == "GOOGLE") Icons.Rounded.AccountCircle else Icons.Rounded.Badge,
+                                    imageVector = if (currentProfile.identityType == "GOOGLE") Icons.Rounded.AccountCircle else Icons.Rounded.Badge,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(15.dp)
                                 )
                                 Text(
-                                    text = if (profile.identityType == "GOOGLE") {
-                                        "Google ID · ${profile.email.ifBlank { "Local" }}"
+                                    text = if (currentProfile.identityType == "GOOGLE") {
+                                        "Google ID · ${currentProfile.email.ifBlank { "Local" }}"
                                     } else {
                                         "Guest ID · Tap to switch"
                                     },

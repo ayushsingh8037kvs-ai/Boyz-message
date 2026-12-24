@@ -152,9 +152,12 @@ fun ChatsScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = "Aaj Chat",
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = MaterialTheme.colorScheme.onBackground
+                            text = "Vaibhav Calling Simulator",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                         Surface(
                             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
@@ -418,7 +421,7 @@ fun ChatsScreen(
                         EmptyStateView(
                             icon = Icons.AutoMirrored.Rounded.Chat,
                             title = if (trimmedQuery.isNotEmpty()) "No matching friend found" else "No friends or chats yet",
-                            subtitle = "No phone contacts are displayed in Aaj Chat. Search a friend's name or Personal ID code at the top to add them."
+                            subtitle = "No phone contacts are displayed in Vaibhav Calling Simulator. Search a friend's name or Personal ID code at the top to add them."
                         )
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -679,7 +682,7 @@ fun AddFriendByNameOrCodeDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Enter your friend's name or Aaj Chat Personal ID code. Phone contacts are never used or shown.",
+                    text = "Enter your friend's name or Vaibhav Calling Simulator Personal ID code. Phone contacts are never used or shown.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

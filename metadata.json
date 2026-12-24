@@ -1,5 +1,5 @@
 {
-  "name": "Aaj Chat",
+  "name": "Vaibhav Calling Simulator",
   "description": "Private real-time chat, video call, status, groups, and community app with end-to-end encryption.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

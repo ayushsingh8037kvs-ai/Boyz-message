@@ -84,7 +84,7 @@ class AajRepository(
                 personalId = encryption.generatePersonalId(),
                 displayName = "You",
                 identityType = "GUEST",
-                bio = "Private & encrypted on Aaj Chat",
+                bio = "Private & encrypted on Vaibhav Calling Simulator",
                 statusMood = "Available",
                 publicKeyFingerprint = fingerprint,
                 onboardingComplete = false
@@ -186,15 +186,16 @@ class AajRepository(
         text: String,
         mediaUri: String? = null,
         mediaType: String? = null
-    ) = withContext(Dispatchers.IO) {
+    ): String? = withContext(Dispatchers.IO) {
         val trimmed = text.trim()
-        if (trimmed.isEmpty() && mediaUri == null) return@withContext
+        if (trimmed.isEmpty() && mediaUri == null) return@withContext null
         val profile = dao.getProfileOnce()
         val displayBody = trimmed.ifEmpty { if (mediaType == "IMAGE") "Photo" else "Voice note" }
         val payload = encryption.encrypt(displayBody, conversationId)
         val now = System.currentTimeMillis()
+        val msgId = UUID.randomUUID().toString()
         val message = MessageEntity(
-            id = UUID.randomUUID().toString(),
+            id = msgId,
             conversationId = conversationId,
             senderId = "me",
             senderName = profile?.displayName ?: "You",
@@ -220,6 +221,15 @@ class AajRepository(
                 )
             )
         }
+        msgId
+    }
+
+    suspend fun markMessageRead(messageId: String) = withContext(Dispatchers.IO) {
+        dao.updateMessageDeliveryStatus(messageId, "READ")
+    }
+
+    suspend fun markOutgoingMessagesRead(conversationId: String) = withContext(Dispatchers.IO) {
+        dao.markOutgoingMessagesRead(conversationId)
     }
 
     suspend fun toggleReaction(messageId: String, emoji: String, currentEmoji: String?) =
@@ -296,13 +306,13 @@ class AajRepository(
                 personalId = cleanId,
                 displayName = newName,
                 username = "@${newName.lowercase().replace(" ", ".").take(14)}",
-                bio = "Aaj Chat friend · Added via ${if (rawCode.isNotBlank()) "Personal ID" else "name"}",
+                bio = "Vaibhav Calling Simulator friend · Added via ${if (rawCode.isNotBlank()) "Personal ID" else "name"}",
                 avatarColorHex = palette[Math.abs(cleanId.hashCode()) % palette.size],
                 isOnline = true,
                 isFriend = true,
                 isFavorite = false,
                 hasInstalledApp = true,
-                lastSeenText = "Added on Aaj Chat",
+                lastSeenText = "Added on Vaibhav Calling Simulator",
                 publicKeyHash = pubHash,
                 safetyNumber = encryption.computeSafetyNumber(myId, pubHash)
             )
@@ -420,7 +430,7 @@ class AajRepository(
                 CommunityEntity(
                     id = communityId,
                     name = name.trim().ifBlank { "New Community" },
-                    description = description.trim().ifBlank { "A private Aaj Chat community." },
+                    description = description.trim().ifBlank { "A private Vaibhav Calling Simulator community." },
                     bannerResName = "img_community_banner",
                     memberCount = 1,
                     isJoined = true,
@@ -478,6 +488,8 @@ class AajRepository(
     }
 
     suspend fun deleteStatus(statusId: String) = withContext(Dispatchers.IO) {
+        val existing = dao.getStatusById(statusId)
+        com.example.media.StatusMediaHelper.deleteLocalStatusFile(existing?.mediaUri)
         dao.deleteStatus(statusId)
     }
 

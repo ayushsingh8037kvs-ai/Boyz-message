@@ -1,9 +1,14 @@
 package com.example
 
+import android.Manifest
+import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
@@ -40,9 +45,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -52,9 +61,12 @@ import com.example.data.AajDatabase
 import com.example.data.AajRepository
 import com.example.data.PreferencesManager
 import com.example.data.ThemeMode
+import com.example.notifications.AppNotificationHelper
 import com.example.ui.AajViewModel
 import com.example.ui.AppDestination
+import com.example.ui.AppNotificationEvent
 import com.example.ui.MainTab
+import kotlinx.coroutines.flow.MutableStateFlow
 import com.example.ui.screens.CallsScreen
 import com.example.ui.screens.ChatThreadScreen
 import com.example.ui.screens.CommunitiesScreen
@@ -69,9 +81,13 @@ import com.example.ui.screens.ChatsScreen
 import com.example.ui.theme.AajChatTheme
 
 class MainActivity : ComponentActivity() {
+    private val pendingNavIntent = MutableStateFlow<Intent?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        AppNotificationHelper.ensureChannels(applicationContext)
+        pendingNavIntent.value = intent
 
         val db = AajDatabase.getInstance(applicationContext)
         val encryption = EncryptionManager(applicationContext)
@@ -81,6 +97,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val viewModel: AajViewModel = viewModel(factory = AajViewModel.factory(repository))
             val privacyPrefs by viewModel.privacyPrefs.collectAsStateWithLifecycle()
+            val navIntent by pendingNavIntent.collectAsStateWithLifecycle()
             val darkTheme = when (privacyPrefs.themeMode) {
                 ThemeMode.SYSTEM -> isSystemInDarkTheme()
                 ThemeMode.LIGHT -> false
@@ -88,14 +105,29 @@ class MainActivity : ComponentActivity() {
             }
 
             AajChatTheme(darkTheme = darkTheme) {
-                AajChatApp(viewModel = viewModel)
+                AajChatApp(
+                    viewModel = viewModel,
+                    pendingIntent = navIntent,
+                    onIntentConsumed = { pendingNavIntent.value = null }
+                )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        pendingNavIntent.value = intent
     }
 }
 
 @Composable
-fun AajChatApp(viewModel: AajViewModel) {
+fun AajChatApp(
+    viewModel: AajViewModel,
+    pendingIntent: Intent? = null,
+    onIntentConsumed: () -> Unit = {}
+) {
+    val context = LocalContext.current
     val isInitialized by viewModel.isInitialized.collectAsStateWithLifecycle()
     val profile by viewModel.profile.collectAsStateWithLifecycle()
     val contacts by viewModel.contacts.collectAsStateWithLifecycle()
@@ -112,11 +144,95 @@ fun AajChatApp(viewModel: AajViewModel) {
     val friendSearchQuery by viewModel.friendSearchQuery.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
+    var askedNotifAtLaunch by rememberSaveable { mutableStateOf(false) }
+
+    val launchNotifPermission = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            viewModel.showMessage("Push notifications enabled")
+        } else {
+            viewModel.showMessage("Enable notifications anytime in Profile & Privacy")
+        }
+    }
+
+    LaunchedEffect(isInitialized) {
+        if (isInitialized && !askedNotifAtLaunch) {
+            askedNotifAtLaunch = true
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                !AppNotificationHelper.hasNotificationPermission(context)
+            ) {
+                launchNotifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         viewModel.snackbarEvents.collect { message ->
             snackbarHostState.showSnackbar(message)
         }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.notificationEvents.collect { event ->
+            when (event) {
+                is AppNotificationEvent.CallAlert -> {
+                    AppNotificationHelper.showCallNotification(
+                        context = context,
+                        contactName = event.contactName,
+                        personalId = event.personalId,
+                        callType = event.callType,
+                        contactId = event.contactId,
+                        avatarColorHex = event.avatarColorHex,
+                        conversationId = event.conversationId
+                    )
+                }
+                is AppNotificationEvent.VoiceMessageAlert -> {
+                    AppNotificationHelper.showVoiceMessageNotification(
+                        context = context,
+                        senderName = event.senderName,
+                        summaryText = event.summaryText,
+                        conversationId = event.conversationId
+                    )
+                }
+                is AppNotificationEvent.TextMessageAlert -> {
+                    AppNotificationHelper.showTextMessageNotification(
+                        context = context,
+                        senderName = event.senderName,
+                        messageText = event.messageText,
+                        conversationId = event.conversationId
+                    )
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(pendingIntent, isInitialized, profile?.onboardingComplete) {
+        val intent = pendingIntent ?: return@LaunchedEffect
+        if (!isInitialized || profile?.onboardingComplete != true) return@LaunchedEffect
+        when (intent.getStringExtra(AppNotificationHelper.EXTRA_NAV_TYPE)) {
+            AppNotificationHelper.NAV_VIDEO_CALL -> {
+                viewModel.openCallFromNotification(
+                    contactId = intent.getStringExtra(AppNotificationHelper.EXTRA_CONTACT_ID) ?: "sim_notif",
+                    contactName = intent.getStringExtra(AppNotificationHelper.EXTRA_CONTACT_NAME) ?: "Vaibhav Call",
+                    personalId = intent.getStringExtra(AppNotificationHelper.EXTRA_PERSONAL_ID) ?: "HD-SIMULATOR",
+                    avatarColorHex = intent.getStringExtra(AppNotificationHelper.EXTRA_AVATAR_HEX) ?: "#006B5E",
+                    callType = intent.getStringExtra(AppNotificationHelper.EXTRA_CALL_TYPE) ?: "VIDEO",
+                    conversationId = intent.getStringExtra(AppNotificationHelper.EXTRA_CONVERSATION_ID)
+                )
+            }
+            AppNotificationHelper.NAV_CHAT_THREAD -> {
+                val convId = intent.getStringExtra(AppNotificationHelper.EXTRA_CONVERSATION_ID)
+                if (!convId.isNullOrBlank()) {
+                    viewModel.openChat(convId)
+                } else {
+                    viewModel.selectTab(MainTab.CHATS)
+                }
+            }
+            AppNotificationHelper.NAV_HOME_CALLS -> viewModel.selectTab(MainTab.CALLS)
+            AppNotificationHelper.NAV_HOME_CHATS -> viewModel.selectTab(MainTab.CHATS)
+        }
+        onIntentConsumed()
     }
 
     if (!isInitialized || profile == null) {
@@ -201,6 +317,7 @@ fun AajChatApp(viewModel: AajViewModel) {
                                     friends = friends,
                                     onStartCallFromLog = { log, type -> viewModel.startCallFromLog(log, type) },
                                     onStartCallContact = viewModel::startCall,
+                                    onStartQuickSimulatedCall = viewModel::startQuickSimulatedCall,
                                     onClearHistory = viewModel::clearCallHistory,
                                     modifier = contentMod
                                 )
@@ -265,6 +382,11 @@ fun AajChatApp(viewModel: AajViewModel) {
                     val matchedContact = remember(conv, contacts) {
                         conv?.contactId?.let { id -> contacts.firstOrNull { it.id == id } }
                     }
+                    LaunchedEffect(destination.conversationId, privacyPrefs.readReceiptsEnabled) {
+                        if (privacyPrefs.readReceiptsEnabled) {
+                            viewModel.markOutgoingMessagesSeen(destination.conversationId)
+                        }
+                    }
                     ChatThreadScreen(
                         conversation = conv,
                         contact = matchedContact,
@@ -284,14 +406,18 @@ fun AajChatApp(viewModel: AajViewModel) {
                         onTogglePinned = { pinned -> viewModel.togglePinned(destination.conversationId, pinned) },
                         onToggleMuted = { muted -> viewModel.toggleMuted(destination.conversationId, muted) },
                         onDeleteChat = { viewModel.deleteConversation(destination.conversationId) },
-                        onShowMessage = viewModel::showMessage
+                        onShowMessage = viewModel::showMessage,
+                        readReceiptsEnabled = privacyPrefs.readReceiptsEnabled
                     )
                 }
 
                 is AppDestination.VideoCall -> {
                     VideoCallScreen(
                         call = destination,
-                        onEndCall = { seconds -> viewModel.endAndLogCall(destination, seconds) }
+                        onSendInCallMessage = { msg -> viewModel.sendInCallMessage(destination, msg) },
+                        onEndCall = { seconds, qualityLabel ->
+                            viewModel.endAndLogCall(destination, seconds, qualityLabel)
+                        }
                     )
                 }
 
@@ -357,6 +483,9 @@ fun AajChatApp(viewModel: AajViewModel) {
                         onSetShowOnlineStatus = viewModel::setShowOnlineStatus,
                         onSetKeyWarnings = viewModel::setKeyWarnings,
                         onSetDisappearingHours = viewModel::setDisappearingHours,
+                        onSetNotifyVideoCalls = viewModel::setNotifyVideoCalls,
+                        onSetNotifyVoiceMessages = viewModel::setNotifyVoiceMessages,
+                        onSetNotifyTextMessages = viewModel::setNotifyTextMessages,
                         onShowMessage = viewModel::showMessage
                     )
                 }

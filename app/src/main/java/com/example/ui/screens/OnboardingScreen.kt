@@ -141,7 +141,7 @@ fun OnboardingScreen(
             ) {
                 SafeDrawableImage(
                     resId = R.drawable.img_onboarding_hero,
-                    contentDescription = "Aaj Chat encrypted messaging hero artwork",
+                    contentDescription = "Vaibhav Calling Simulator hero artwork",
                     modifier = Modifier.fillMaxSize()
                 )
                 Box(
@@ -182,7 +182,8 @@ fun OnboardingScreen(
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        text = "Aaj Chat",
+                        text = "Vaibhav Calling Simulator",
+                        textAlign = TextAlign.Center,
                         style = MaterialTheme.typography.displaySmall,
                         color = Color(0xFFF0F7F5)
                     )

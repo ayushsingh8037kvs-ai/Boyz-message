@@ -180,8 +180,8 @@ fun FindFriendsScreen(
                     onShare = {
                         shareText(
                             context,
-                            "Add me on Aaj Chat",
-                            "Add me privately on Aaj Chat using my Personal ID code: ${it.personalId}"
+                            "Add me on Vaibhav Calling Simulator",
+                            "Add me privately on Vaibhav Calling Simulator using my Personal ID code: ${it.personalId}"
                         )
                     },
                     modifier = Modifier

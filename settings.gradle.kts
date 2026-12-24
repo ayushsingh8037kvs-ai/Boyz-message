@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Aaj Chat"
+rootProject.name = "Vaibhav Calling Simulator"
 
 include(":app")

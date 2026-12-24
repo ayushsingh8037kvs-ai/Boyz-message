@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -37,10 +39,14 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
@@ -49,6 +55,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -60,29 +67,41 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.example.data.ContactEntity
 import com.example.data.ConversationEntity
 import com.example.data.DecryptedMessage
+import com.example.media.VoiceMessagePlayer
+import com.example.media.VoiceMessageRecorder
+import com.example.ui.AajViewModel
 import com.example.ui.components.EncryptedPill
 import com.example.ui.components.MonogramAvatar
 import com.example.ui.components.copyToClipboard
 import com.example.ui.components.formatClockTime
+import com.example.ui.theme.CallEndRed
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.ReadReceiptBadgeBg
+import com.example.ui.theme.ReadReceiptDarkBlue
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -99,15 +118,24 @@ fun ChatThreadScreen(
     onTogglePinned: (Boolean) -> Unit,
     onToggleMuted: (Boolean) -> Unit,
     onDeleteChat: () -> Unit,
-    onShowMessage: (String) -> Unit
+    onShowMessage: (String) -> Unit,
+    readReceiptsEnabled: Boolean = true
 ) {
     BackHandler(onBack = onBack)
 
     val context = LocalContext.current
+    val recorder = remember { VoiceMessageRecorder(context) }
+    val player = remember { VoiceMessagePlayer() }
+
     var inputText by remember { mutableStateOf("") }
     var inspectedMessage by remember { mutableStateOf<DecryptedMessage?>(null) }
     var showOverflow by remember { mutableStateOf(false) }
     var showSecurityDialog by remember { mutableStateOf(false) }
+    var isRecording by remember { mutableStateOf(false) }
+    var recordingSeconds by remember { mutableIntStateOf(0) }
+    var playingMessageId by remember { mutableStateOf<String?>(null) }
+    var playbackProgress by remember { mutableFloatStateOf(0f) }
+
     val listState = rememberLazyListState()
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -118,9 +146,106 @@ fun ChatThreadScreen(
         }
     }
 
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            val result = recorder.start()
+            if (result.isSuccess) {
+                isRecording = true
+                recordingSeconds = 0
+            } else {
+                onShowMessage("Could not start microphone recording")
+            }
+        } else {
+            onShowMessage("Allow microphone permission to send voice messages")
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (isRecording) recorder.cancel()
+            player.stop()
+        }
+    }
+
+    LaunchedEffect(isRecording) {
+        while (isRecording) {
+            delay(1000)
+            recordingSeconds += 1
+        }
+    }
+
+    LaunchedEffect(playingMessageId) {
+        while (playingMessageId != null) {
+            playbackProgress = player.progress()
+            delay(120)
+        }
+        playbackProgress = 0f
+    }
+
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) {
             listState.animateScrollToItem(messages.size - 1)
+        }
+    }
+
+    fun startVoiceRecording() {
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            val result = recorder.start()
+            if (result.isSuccess) {
+                isRecording = true
+                recordingSeconds = 0
+            } else {
+                onShowMessage("Microphone unavailable on this device")
+            }
+        } else {
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    fun stopAndSendVoiceNote() {
+        isRecording = false
+        val saved = recorder.stop()
+        if (saved != null) {
+            val (file, dur) = saved
+            onSendMessage(
+                "Voice message · ${AajViewModel.formatDuration(dur)} · 48kHz HD",
+                file.absolutePath,
+                "VOICE"
+            )
+        } else {
+            onShowMessage("Voice message was too short or failed to save")
+        }
+        recordingSeconds = 0
+    }
+
+    fun togglePlayVoice(msg: DecryptedMessage) {
+        val path = msg.mediaUri ?: return
+        if (playingMessageId == msg.id) {
+            player.stop()
+            playingMessageId = null
+            playbackProgress = 0f
+        } else {
+            val started = player.play(
+                path = path,
+                onComplete = {
+                    playingMessageId = null
+                    playbackProgress = 0f
+                },
+                onError = {
+                    playingMessageId = null
+                    playbackProgress = 0f
+                    onShowMessage("Unable to play voice message")
+                }
+            )
+            if (started) {
+                playingMessageId = msg.id
+            }
         }
     }
 
@@ -179,7 +304,7 @@ fun ChatThreadScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Videocam,
-                            contentDescription = "Start video call",
+                            contentDescription = "Start HD video call",
                             tint = MaterialTheme.colorScheme.primary
                         )
                     }
@@ -189,7 +314,7 @@ fun ChatThreadScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Call,
-                            contentDescription = "Start voice call"
+                            contentDescription = "Start HD voice call"
                         )
                     }
                     Box {
@@ -244,64 +369,152 @@ fun ChatThreadScreen(
                     .windowInsetsPadding(WindowInsets.navigationBars)
                     .imePadding()
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    IconButton(
-                        onClick = {
-                            photoPickerLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
-                        },
-                        modifier = Modifier.testTag("chat_attach_photo_button")
+                if (isRecording) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Image,
-                            contentDescription = "Attach photo",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    OutlinedTextField(
-                        value = inputText,
-                        onValueChange = { inputText = it },
-                        placeholder = { Text("Message (encrypted)…") },
-                        maxLines = 4,
-                        shape = RoundedCornerShape(24.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = MaterialTheme.colorScheme.primary,
-                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("chat_message_input")
-                    )
-                    Surface(
-                        color = if (inputText.isNotBlank()) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.surfaceContainerHigh,
-                        shape = CircleShape,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .clickable(enabled = inputText.isNotBlank()) {
-                                onSendMessage(inputText, null, null)
-                                inputText = ""
+                        IconButton(
+                            onClick = {
+                                isRecording = false
+                                recorder.cancel()
+                                recordingSeconds = 0
                             }
-                            .testTag("chat_send_button")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
+                        ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.Send,
-                                contentDescription = "Send encrypted message",
-                                tint = if (inputText.isNotBlank()) MaterialTheme.colorScheme.onPrimary
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp)
+                                imageVector = Icons.Rounded.Delete,
+                                contentDescription = "Cancel voice message",
+                                tint = CallEndRed
                             )
+                        }
+                        Surface(
+                            color = CallEndRed.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(24.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(CallEndRed)
+                                )
+                                Text(
+                                    text = "Recording HD voice · ${AajViewModel.formatDuration(recordingSeconds)}",
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontFamily = JetBrainsMonoFontFamily
+                                    ),
+                                    color = CallEndRed,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Surface(
+                            color = MaterialTheme.colorScheme.primary,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .clickable { stopAndSendVoiceNote() }
+                                .testTag("voice_send_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.Send,
+                                    contentDescription = "Send voice message",
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        IconButton(
+                            onClick = {
+                                photoPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            modifier = Modifier.testTag("chat_attach_photo_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Image,
+                                contentDescription = "Attach photo",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        OutlinedTextField(
+                            value = inputText,
+                            onValueChange = { inputText = it },
+                            placeholder = { Text("Message (encrypted)…") },
+                            maxLines = 4,
+                            shape = RoundedCornerShape(24.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = MaterialTheme.colorScheme.primary,
+                                unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("chat_message_input")
+                        )
+                        if (inputText.isNotBlank()) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primary,
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        onSendMessage(inputText, null, null)
+                                        inputText = ""
+                                    }
+                                    .testTag("chat_send_button")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.Send,
+                                        contentDescription = "Send encrypted message",
+                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        } else {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primary,
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .clickable { startVoiceRecording() }
+                                    .testTag("chat_record_voice_button")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Mic,
+                                        contentDescription = "Record HD voice message",
+                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -325,7 +538,7 @@ fun ChatThreadScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     EncryptedPill(
-                        label = "AES-256-GCM · Tap any bubble to inspect",
+                        label = "AES-256-GCM · HD Voice & Video ready",
                         modifier = Modifier.clickable { showSecurityDialog = true }
                     )
                 }
@@ -335,6 +548,13 @@ fun ChatThreadScreen(
                 MessageBubble(
                     message = msg,
                     showSenderName = conversation?.type != "DIRECT" && !msg.isFromMe,
+                    readReceiptsEnabled = readReceiptsEnabled,
+                    isPlayingVoice = playingMessageId == msg.id,
+                    voiceProgress = if (playingMessageId == msg.id) playbackProgress else 0f,
+                    onTogglePlayVoice = { togglePlayVoice(msg) },
+                    onCallBack = { isVideo ->
+                        if (isVideo) onStartVideoCall() else onStartVoiceCall()
+                    },
                     onClick = { inspectedMessage = msg }
                 )
             }
@@ -477,7 +697,7 @@ fun ChatThreadScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Every message in this conversation is encrypted on-device with AES-256-GCM using a unique random 96-bit IV and conversation-scoped AAD tag.",
+                        text = "Every message and call event in this conversation is encrypted on-device with AES-256-GCM using a unique random 96-bit IV and conversation-scoped AAD tag.",
                         style = MaterialTheme.typography.bodyMedium
                     )
                     if (contact != null) {
@@ -521,6 +741,11 @@ fun ChatThreadScreen(
 private fun MessageBubble(
     message: DecryptedMessage,
     showSenderName: Boolean,
+    readReceiptsEnabled: Boolean,
+    isPlayingVoice: Boolean,
+    voiceProgress: Float,
+    onTogglePlayVoice: () -> Unit,
+    onCallBack: (isVideo: Boolean) -> Unit,
     onClick: () -> Unit
 ) {
     val isMe = message.isFromMe
@@ -540,6 +765,10 @@ private fun MessageBubble(
         MaterialTheme.colorScheme.onSurfaceVariant
     }
 
+    val isCallBubble = message.mediaType == "CALL_VIDEO" || message.mediaType == "CALL_VOICE"
+    val isVideoCallBubble = message.mediaType == "CALL_VIDEO"
+    val isVoiceNote = message.mediaType == "VOICE" && !message.mediaUri.isNullOrBlank()
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = if (isMe) Alignment.End else Alignment.Start
@@ -558,7 +787,7 @@ private fun MessageBubble(
                 MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
             ),
             modifier = Modifier
-                .widthIn(max = 290.dp)
+                .widthIn(max = 296.dp)
                 .clip(
                     RoundedCornerShape(
                         topStart = 18.dp,
@@ -567,7 +796,10 @@ private fun MessageBubble(
                         bottomEnd = if (isMe) 4.dp else 18.dp
                     )
                 )
-                .clickable(onClick = onClick)
+                .clickable {
+                    if (isCallBubble) onCallBack(isVideoCallBubble)
+                    else onClick()
+                }
         ) {
             Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp)) {
                 if (showSenderName) {
@@ -579,23 +811,118 @@ private fun MessageBubble(
                     )
                     Spacer(Modifier.height(2.dp))
                 }
-                if (!message.mediaUri.isNullOrBlank() && message.mediaType == "IMAGE") {
-                    AsyncImage(
-                        model = message.mediaUri,
-                        contentDescription = "Shared photo",
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(170.dp)
-                            .clip(RoundedCornerShape(12.dp)),
-                        contentScale = ContentScale.Crop
-                    )
-                    Spacer(Modifier.height(6.dp))
+
+                when {
+                    isCallBubble -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Surface(
+                                color = if (isMe) Color.White.copy(alpha = 0.18f) else MaterialTheme.colorScheme.primaryContainer,
+                                shape = CircleShape,
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = if (isVideoCallBubble) Icons.Rounded.Videocam else Icons.Rounded.Call,
+                                        contentDescription = null,
+                                        tint = if (isMe) Color.White else MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = message.text,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = textColor
+                                )
+                                Text(
+                                    text = "Tap to call back",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = metaColor
+                                )
+                            }
+                        }
+                    }
+
+                    isVoiceNote -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.widthIn(min = 210.dp)
+                        ) {
+                            Surface(
+                                color = if (isMe) Color.White.copy(alpha = 0.22f) else MaterialTheme.colorScheme.primaryContainer,
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .clip(CircleShape)
+                                    .clickable(onClick = onTogglePlayVoice)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = if (isPlayingVoice) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                        contentDescription = if (isPlayingVoice) "Pause voice message" else "Play voice message",
+                                        tint = if (isMe) Color.White else MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.GraphicEq,
+                                        contentDescription = null,
+                                        tint = textColor,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = message.text,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = textColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                LinearProgressIndicator(
+                                    progress = { voiceProgress },
+                                    color = if (isMe) Color.White else MaterialTheme.colorScheme.primary,
+                                    trackColor = metaColor.copy(alpha = 0.3f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(4.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                )
+                            }
+                        }
+                    }
+
+                    else -> {
+                        if (!message.mediaUri.isNullOrBlank() && message.mediaType == "IMAGE") {
+                            AsyncImage(
+                                model = message.mediaUri,
+                                contentDescription = "Shared photo",
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(170.dp)
+                                    .clip(RoundedCornerShape(12.dp)),
+                                contentScale = ContentScale.Crop
+                            )
+                            Spacer(Modifier.height(6.dp))
+                        }
+                        Text(
+                            text = message.text,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = textColor
+                        )
+                    }
                 }
-                Text(
-                    text = message.text,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = textColor
-                )
+
                 Spacer(Modifier.height(4.dp))
                 Row(
                     modifier = Modifier.align(Alignment.End),
@@ -616,12 +943,30 @@ private fun MessageBubble(
                         color = metaColor
                     )
                     if (isMe) {
-                        Icon(
-                            imageVector = Icons.Rounded.DoneAll,
-                            contentDescription = "Delivered",
-                            tint = metaColor,
-                            modifier = Modifier.size(13.dp)
-                        )
+                        val isSeen = readReceiptsEnabled && message.deliveryStatus == "READ"
+                        if (isSeen) {
+                            Surface(
+                                color = ReadReceiptBadgeBg,
+                                shape = CircleShape,
+                                modifier = Modifier.testTag("read_receipt_seen_${message.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DoneAll,
+                                    contentDescription = "Seen",
+                                    tint = ReadReceiptDarkBlue,
+                                    modifier = Modifier
+                                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                                        .size(13.dp)
+                                )
+                            }
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.DoneAll,
+                                contentDescription = "Delivered",
+                                tint = metaColor,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
                     }
                 }
             }

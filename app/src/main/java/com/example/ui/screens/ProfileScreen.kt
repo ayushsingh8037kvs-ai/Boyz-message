@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -29,13 +31,19 @@ import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -62,6 +70,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.PrivacyPreferences
 import com.example.data.ThemeMode
 import com.example.data.UserProfileEntity
+import com.example.notifications.AppNotificationHelper
 import com.example.ui.components.MonogramAvatar
 import com.example.ui.components.PersonalIdBadge
 import com.example.ui.components.copyToClipboard
@@ -84,6 +93,9 @@ fun ProfileScreen(
     onSetShowOnlineStatus: (Boolean) -> Unit,
     onSetKeyWarnings: (Boolean) -> Unit,
     onSetDisappearingHours: (Int) -> Unit,
+    onSetNotifyVideoCalls: (Boolean) -> Unit,
+    onSetNotifyVoiceMessages: (Boolean) -> Unit,
+    onSetNotifyTextMessages: (Boolean) -> Unit,
     onShowMessage: (String) -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -92,6 +104,31 @@ fun ProfileScreen(
     val context = LocalContext.current
     var showEditDialog by remember { mutableStateOf(false) }
     var showSwitchIdentityDialog by remember { mutableStateOf(false) }
+    var hasNotifPermission by remember {
+        mutableStateOf(AppNotificationHelper.hasNotificationPermission(context))
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasNotifPermission = granted || AppNotificationHelper.hasNotificationPermission(context)
+        if (hasNotifPermission) {
+            onShowMessage("Push notifications enabled")
+        } else {
+            onShowMessage("Notification permission denied")
+        }
+    }
+
+    val ensureNotifPermissionThen: (() -> Unit) -> Unit = { action ->
+        if (AppNotificationHelper.hasNotificationPermission(context)) {
+            hasNotifPermission = true
+            action()
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            onShowMessage("Enable app notifications in system settings")
+        }
+    }
 
     val avatarPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -219,8 +256,8 @@ fun ProfileScreen(
                             onShare = {
                                 shareText(
                                     context,
-                                    "My Aaj Chat Personal ID",
-                                    "Message me privately on Aaj Chat with Personal ID: ${profile.personalId}"
+                                    "My Vaibhav Calling Simulator ID",
+                                    "Message me privately on Vaibhav Calling Simulator with Personal ID: ${profile.personalId}"
                                 )
                             },
                             modifier = Modifier.fillMaxWidth()
@@ -316,6 +353,141 @@ fun ProfileScreen(
                             Spacer(Modifier.width(8.dp))
                             Text("Rotate Identity Keypair")
                         }
+                    }
+                }
+            }
+
+            // Push Notifications
+            item {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    shape = RoundedCornerShape(20.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.NotificationsActive,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "Push Notifications",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                        }
+
+                        if (!hasNotifPermission) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        text = "Allow notifications to get heads-up alerts for calls, voice notes, and texts.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    FilledTonalButton(
+                                        onClick = { ensureNotifPermissionThen {} },
+                                        modifier = Modifier.testTag("grant_notifications_button")
+                                    ) {
+                                        Text("Allow")
+                                    }
+                                }
+                            }
+                        }
+
+                        NotificationOptionRow(
+                            icon = Icons.Rounded.Videocam,
+                            title = "Video & Voice Calls",
+                            subtitle = "Heads-up call alert with Answer & Decline",
+                            checked = privacyPrefs.notifyVideoCalls,
+                            switchTag = "notify_video_calls_switch",
+                            testTag = "test_video_call_notif_button",
+                            onCheckedChange = { enabled ->
+                                onSetNotifyVideoCalls(enabled)
+                                if (enabled && !hasNotifPermission) ensureNotifPermissionThen {}
+                            },
+                            onTestClick = {
+                                ensureNotifPermissionThen {
+                                    val sent = AppNotificationHelper.showCallNotification(
+                                        context = context,
+                                        contactName = "Vaibhav Call Test",
+                                        personalId = currentProfile.personalId,
+                                        callType = "VIDEO"
+                                    )
+                                    onShowMessage(if (sent) "Video call alert sent" else "Enable notifications in settings")
+                                }
+                            }
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+
+                        NotificationOptionRow(
+                            icon = Icons.Rounded.Mic,
+                            title = "Voice Messages",
+                            subtitle = "Notify when a voice message is received",
+                            checked = privacyPrefs.notifyVoiceMessages,
+                            switchTag = "notify_voice_messages_switch",
+                            testTag = "test_voice_message_notif_button",
+                            onCheckedChange = { enabled ->
+                                onSetNotifyVoiceMessages(enabled)
+                                if (enabled && !hasNotifPermission) ensureNotifPermissionThen {}
+                            },
+                            onTestClick = {
+                                ensureNotifPermissionThen {
+                                    val sent = AppNotificationHelper.showVoiceMessageNotification(
+                                        context = context,
+                                        senderName = currentProfile.displayName,
+                                        summaryText = "48 kHz HD voice message (0:12)"
+                                    )
+                                    onShowMessage(if (sent) "Voice message alert sent" else "Enable notifications in settings")
+                                }
+                            }
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+
+                        NotificationOptionRow(
+                            icon = Icons.Rounded.Sms,
+                            title = "Text Messages",
+                            subtitle = "Notify for new encrypted text messages",
+                            checked = privacyPrefs.notifyTextMessages,
+                            switchTag = "notify_text_messages_switch",
+                            testTag = "test_text_message_notif_button",
+                            onCheckedChange = { enabled ->
+                                onSetNotifyTextMessages(enabled)
+                                if (enabled && !hasNotifPermission) ensureNotifPermissionThen {}
+                            },
+                            onTestClick = {
+                                ensureNotifPermissionThen {
+                                    val sent = AppNotificationHelper.showTextMessageNotification(
+                                        context = context,
+                                        senderName = currentProfile.displayName,
+                                        messageText = "Encrypted text notification test from Vaibhav Calling Simulator"
+                                    )
+                                    onShowMessage(if (sent) "Text message alert sent" else "Enable notifications in settings")
+                                }
+                            }
+                        )
+
+                        Text(
+                            text = "Uses native on-device Android push notifications. Cloud remote push is off in local-only mode.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }
@@ -522,6 +694,61 @@ fun ProfileScreen(
                 TextButton(onClick = { showSwitchIdentityDialog = false }) { Text("Cancel") }
             }
         )
+    }
+}
+
+@Composable
+private fun NotificationOptionRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    switchTag: String,
+    testTag: String,
+    onCheckedChange: (Boolean) -> Unit,
+    onTestClick: () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onCheckedChange(!checked) }
+                .padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(text = title, style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = checked,
+                onCheckedChange = onCheckedChange,
+                modifier = Modifier.testTag(switchTag)
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End
+        ) {
+            TextButton(
+                onClick = onTestClick,
+                enabled = checked,
+                modifier = Modifier.testTag(testTag)
+            ) {
+                Text("Send test alert")
+            }
+        }
     }
 }
 

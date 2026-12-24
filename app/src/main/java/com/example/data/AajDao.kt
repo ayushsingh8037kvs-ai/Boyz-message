@@ -101,6 +101,12 @@ interface AajDao {
     @Query("UPDATE messages SET reactionEmoji = :emoji WHERE id = :messageId")
     suspend fun updateMessageReaction(messageId: String, emoji: String?)
 
+    @Query("UPDATE messages SET deliveryStatus = :status WHERE id = :messageId")
+    suspend fun updateMessageDeliveryStatus(messageId: String, status: String)
+
+    @Query("UPDATE messages SET deliveryStatus = 'READ' WHERE conversationId = :conversationId AND isFromMe = 1 AND deliveryStatus != 'READ'")
+    suspend fun markOutgoingMessagesRead(conversationId: String)
+
     @Query("DELETE FROM messages WHERE conversationId = :conversationId")
     suspend fun deleteMessagesForConversation(conversationId: String)
 
@@ -119,6 +125,9 @@ interface AajDao {
 
     @Query("UPDATE status_updates SET isViewed = 1, viewCount = viewCount + 1 WHERE id = :statusId")
     suspend fun markStatusViewed(statusId: String)
+
+    @Query("SELECT * FROM status_updates WHERE id = :statusId LIMIT 1")
+    suspend fun getStatusById(statusId: String): StatusUpdateEntity?
 
     @Query("DELETE FROM status_updates WHERE id = :statusId")
     suspend fun deleteStatus(statusId: String)

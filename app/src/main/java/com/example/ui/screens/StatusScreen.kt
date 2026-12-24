@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -34,21 +35,26 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
@@ -63,6 +69,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,6 +77,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -78,6 +86,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.data.StatusUpdateEntity
 import com.example.data.UserProfileEntity
+import com.example.media.StatusMediaHelper
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.MonogramAvatar
 import com.example.ui.components.SafeDrawableImage
@@ -86,6 +95,7 @@ import com.example.ui.components.formatRelativeTime
 import com.example.ui.components.parseHexColor
 import com.example.ui.components.resolveDrawableRes
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -96,14 +106,27 @@ fun StatusScreen(
     onPublishStatus: (caption: String, bgHex: String, mediaUri: String?) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var showTextComposer by remember { mutableStateOf(false) }
+    var pendingPhotoUri by remember { mutableStateOf<Uri?>(null) }
+    var galleryCaption by remember { mutableStateOf("") }
+    var galleryError by remember { mutableStateOf<String?>(null) }
+    var isSavingPhoto by remember { mutableStateOf(false) }
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            onPublishStatus("Shared a moment", "#0B3D36", uri.toString())
+            pendingPhotoUri = uri
+            galleryError = null
         }
+    }
+
+    val launchGalleryPicker: () -> Unit = {
+        photoPicker.launch(
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+        )
     }
 
     val myStatuses = remember(statuses) { statuses.filter { it.isMine } }
@@ -122,6 +145,12 @@ fun StatusScreen(
                 },
                 actions = {
                     IconButton(
+                        onClick = launchGalleryPicker,
+                        modifier = Modifier.testTag("status_add_gallery_top_button")
+                    ) {
+                        Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = "Add status from gallery")
+                    }
+                    IconButton(
                         onClick = { showTextComposer = true },
                         modifier = Modifier.testTag("status_compose_text_button")
                     ) {
@@ -132,17 +161,13 @@ fun StatusScreen(
         },
         floatingActionButton = {
             FloatingActionButton(
-                onClick = {
-                    photoPicker.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                    )
-                },
+                onClick = launchGalleryPicker,
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary,
                 shape = RoundedCornerShape(18.dp),
                 modifier = Modifier.testTag("status_add_photo_fab")
             ) {
-                Icon(Icons.Rounded.Image, contentDescription = "Post photo status")
+                Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = "Add status from gallery")
             }
         }
     ) { innerPadding ->
@@ -160,76 +185,109 @@ fun StatusScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 8.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .clickable {
-                            if (myStatuses.isNotEmpty()) {
-                                onOpenStatus(myStatuses.first().id)
-                            } else {
-                                showTextComposer = true
-                            }
-                        }
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Box {
-                            if (myStatuses.isNotEmpty()) {
-                                StatusRingAvatar(
-                                    name = profile?.displayName ?: "You",
-                                    colorHex = "#006B5E",
-                                    isViewed = false,
-                                    size = 52.dp,
-                                    mediaUri = myStatuses.first().mediaUri
-                                )
-                            } else {
-                                MonogramAvatar(
-                                    name = profile?.displayName ?: "You",
-                                    colorHex = "#006B5E",
-                                    size = 56.dp,
-                                    imageUri = profile?.avatarUri
-                                )
-                                Surface(
-                                    color = MaterialTheme.colorScheme.primary,
-                                    shape = CircleShape,
-                                    modifier = Modifier
-                                        .size(22.dp)
-                                        .align(Alignment.BottomEnd)
-                                        .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Add,
-                                            contentDescription = "Add status",
-                                            tint = MaterialTheme.colorScheme.onPrimary,
-                                            modifier = Modifier.size(14.dp)
-                                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    if (myStatuses.isNotEmpty()) {
+                                        onOpenStatus(myStatuses.first().id)
+                                    } else {
+                                        launchGalleryPicker()
+                                    }
+                                },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box {
+                                if (myStatuses.isNotEmpty()) {
+                                    StatusRingAvatar(
+                                        name = profile?.displayName ?: "You",
+                                        colorHex = "#006B5E",
+                                        isViewed = false,
+                                        size = 52.dp,
+                                        mediaUri = myStatuses.first().mediaUri
+                                    )
+                                } else {
+                                    MonogramAvatar(
+                                        name = profile?.displayName ?: "You",
+                                        colorHex = "#006B5E",
+                                        size = 56.dp,
+                                        imageUri = profile?.avatarUri
+                                    )
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.primary,
+                                        shape = CircleShape,
+                                        modifier = Modifier
+                                            .size(22.dp)
+                                            .align(Alignment.BottomEnd)
+                                            .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Add,
+                                                contentDescription = "Add status",
+                                                tint = MaterialTheme.colorScheme.onPrimary,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
+                            Spacer(Modifier.width(14.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "My Status",
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                                Text(
+                                    text = if (myStatuses.isNotEmpty()) {
+                                        "${myStatuses.size} active · ${formatRelativeTime(myStatuses.first().timestamp)}"
+                                    } else {
+                                        "Share a photo from gallery or a text update"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
-                        Spacer(Modifier.width(14.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "My Status",
-                                style = MaterialTheme.typography.titleMedium
-                            )
-                            Text(
-                                text = if (myStatuses.isNotEmpty()) {
-                                    "${myStatuses.size} active · ${formatRelativeTime(myStatuses.first().timestamp)}"
-                                } else {
-                                    "Tap to share a private text or photo update"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        IconButton(onClick = { showTextComposer = true }) {
-                            Icon(
-                                imageVector = Icons.Rounded.Edit,
-                                contentDescription = "Compose status",
-                                tint = MaterialTheme.colorScheme.primary
-                            )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            FilledTonalButton(
+                                onClick = launchGalleryPicker,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("status_add_gallery_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PhotoLibrary,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Gallery")
+                            }
+                            OutlinedButton(
+                                onClick = { showTextComposer = true },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("status_add_text_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Edit,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Text")
+                            }
                         }
                     }
                 }
@@ -251,6 +309,28 @@ fun StatusScreen(
                         text = "Your status updates stay encrypted and visible only to your contacts.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            if (myStatuses.isNotEmpty()) {
+                item {
+                    Text(
+                        text = "MY UPDATES",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 6.dp)
+                    )
+                }
+                items(myStatuses, key = { it.id }) { status ->
+                    StatusListRow(
+                        status = status,
+                        onClick = { onOpenStatus(status.id) },
+                        displayAuthor = if (!status.mediaUri.isNullOrBlank()) "Photo status" else "Text status"
+                    )
+                    HorizontalDivider(
+                        modifier = Modifier.padding(start = 86.dp, end = 16.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
                     )
                 }
             }
@@ -289,11 +369,36 @@ fun StatusScreen(
 
             if (recentUpdates.isEmpty() && viewedUpdates.isEmpty()) {
                 item {
-                    EmptyStateView(
-                        icon = Icons.Rounded.Image,
-                        title = "No friend updates yet",
-                        subtitle = "Post a status or add friends by Personal ID."
-                    )
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        EmptyStateView(
+                            icon = Icons.Rounded.Image,
+                            title = if (myStatuses.isEmpty()) "No status updates yet" else "No friend updates yet",
+                            subtitle = if (myStatuses.isEmpty()) {
+                                "Pick a photo from your gallery or share a text status."
+                            } else {
+                                "Add friends by Personal ID to see their updates here."
+                            }
+                        )
+                        if (myStatuses.isEmpty()) {
+                            Button(
+                                onClick = launchGalleryPicker,
+                                modifier = Modifier
+                                    .padding(bottom = 16.dp)
+                                    .testTag("status_empty_gallery_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PhotoLibrary,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text("Add Status from Gallery")
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -370,12 +475,125 @@ fun StatusScreen(
             }
         )
     }
+    pendingPhotoUri?.let { chosenUri ->
+        AlertDialog(
+            onDismissRequest = {
+                if (!isSavingPhoto) {
+                    pendingPhotoUri = null
+                    galleryCaption = ""
+                    galleryError = null
+                }
+            },
+            title = { Text("Preview Photo Status") },
+            text = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.testTag("status_gallery_preview_dialog")
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(220.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color(0xFF0B3D36))
+                    ) {
+                        AsyncImage(
+                            model = chosenUri,
+                            contentDescription = "Selected gallery status preview",
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop
+                        )
+                        FilledTonalButton(
+                            onClick = launchGalleryPicker,
+                            enabled = !isSavingPhoto,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(8.dp)
+                                .testTag("status_gallery_change_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PhotoLibrary,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Change")
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = galleryCaption,
+                        onValueChange = { galleryCaption = it },
+                        placeholder = { Text("Add a caption (optional)…") },
+                        maxLines = 3,
+                        enabled = !isSavingPhoto,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("status_gallery_caption_input")
+                    )
+
+                    if (galleryError != null) {
+                        Text(
+                            text = galleryError.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        isSavingPhoto = true
+                        galleryError = null
+                        val captionToSave = galleryCaption.trim().ifBlank { "Shared a photo" }
+                        scope.launch {
+                            val result = StatusMediaHelper.persistGalleryImage(context, chosenUri)
+                            isSavingPhoto = false
+                            result.onSuccess { persistedUri ->
+                                pendingPhotoUri = null
+                                galleryCaption = ""
+                                onPublishStatus(captionToSave, "#0B3D36", persistedUri)
+                            }.onFailure { err ->
+                                galleryError = err.message ?: "Could not save photo from gallery"
+                            }
+                        }
+                    },
+                    enabled = !isSavingPhoto,
+                    modifier = Modifier.testTag("status_gallery_post_button")
+                ) {
+                    if (isSavingPhoto) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Text(if (isSavingPhoto) "Saving…" else "Post")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        pendingPhotoUri = null
+                        galleryCaption = ""
+                        galleryError = null
+                    },
+                    enabled = !isSavingPhoto
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 }
 
 @Composable
 private fun StatusListRow(
     status: StatusUpdateEntity,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    displayAuthor: String = status.authorName
 ) {
     Row(
         modifier = Modifier
@@ -395,7 +613,7 @@ private fun StatusListRow(
         Spacer(Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = status.authorName,
+                text = displayAuthor,
                 style = MaterialTheme.typography.titleMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -539,7 +757,7 @@ fun StatusViewerScreen(
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (localRes != null || !status.mediaUri.isNullOrBlank()) {
+                if ((localRes != null || !status.mediaUri.isNullOrBlank()) && status.caption.isNotBlank()) {
                     Text(
                         text = status.caption,
                         style = MaterialTheme.typography.bodyLarge,

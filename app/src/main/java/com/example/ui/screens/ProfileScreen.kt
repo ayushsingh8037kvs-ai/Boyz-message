@@ -28,9 +28,10 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.CameraAlt
-import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Refresh
@@ -98,7 +99,11 @@ fun ProfileScreen(
     onSetNotifyVideoCalls: (Boolean) -> Unit,
     onSetNotifyVoiceMessages: (Boolean) -> Unit,
     onSetNotifyTextMessages: (Boolean) -> Unit,
-    onShowMessage: (String) -> Unit
+    onShowMessage: (String) -> Unit,
+    cloudUserEmail: String? = null,
+    isGuestMode: Boolean = false,
+    onSignOut: (() -> Unit)? = null,
+    onRequestGoogleSignIn: (() -> Unit)? = null
 ) {
     BackHandler(onBack = onBack)
 
@@ -599,33 +604,97 @@ fun ProfileScreen(
                 }
             }
 
-            // Honest Local-Only Storage Disclosure
+            // Active Firebase Cloud Sync or Guest ID Mode Card
             item {
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    color = if (isGuestMode) {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    } else {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                    },
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier.padding(14.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.CloudOff,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Column {
-                            Text(
-                                text = "Cloud Sync Disabled (On-Device Mode)",
-                                style = MaterialTheme.typography.titleSmall
-                            )
-                            Text(
-                                text = "Firebase setup was declined, so all profiles, contacts, encrypted messages, groups, statuses, and call logs are stored locally on this device with Room + AES-256-GCM.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                        if (isGuestMode) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Badge,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Guest ID Mode (On-Device)",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "Your Guest ID is ${currentProfile.personalId}. Chats stay local on this phone. Sign in with Google to enable live cross-device Cloud Chats & call ringing.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            if (onRequestGoogleSignIn != null) {
+                                Button(
+                                    onClick = onRequestGoogleSignIn,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("profile_upgrade_google_button")
+                                ) {
+                                    Icon(Icons.Rounded.AccountCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Sign in with Google for Cloud Sync")
+                                }
+                            }
+                        } else {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CloudDone,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Firebase Cloud Sync Active",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                    Text(
+                                        text = buildString {
+                                            append("Signed in with Google")
+                                            if (!cloudUserEmail.isNullOrBlank()) append(" · $cloudUserEmail")
+                                            append(". Cloud Chats sync across devices with participant-only Firestore rules.")
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                                    )
+                                }
+                            }
+                            if (onSignOut != null) {
+                                OutlinedButton(
+                                    onClick = onSignOut,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("profile_sign_out_button")
+                                ) {
+                                    Icon(Icons.Rounded.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Sign Out of Google")
+                                }
+                            }
                         }
                     }
                 }

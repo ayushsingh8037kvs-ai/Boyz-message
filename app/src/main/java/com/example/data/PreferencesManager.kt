@@ -24,7 +24,8 @@ data class PrivacyPreferences(
     val disappearingMessagesHours: Int = 0, // 0 = off, 24 = 24h, 168 = 7d
     val notifyVideoCalls: Boolean = true,
     val notifyVoiceMessages: Boolean = true,
-    val notifyTextMessages: Boolean = true
+    val notifyTextMessages: Boolean = true,
+    val guestModeEnabled: Boolean = false
 )
 
 class PreferencesManager(private val context: Context) {
@@ -40,7 +41,8 @@ class PreferencesManager(private val context: Context) {
             disappearingMessagesHours = prefs[KEY_DISAPPEARING_HOURS]?.toIntOrNull() ?: 0,
             notifyVideoCalls = prefs[KEY_NOTIFY_VIDEO_CALLS] ?: true,
             notifyVoiceMessages = prefs[KEY_NOTIFY_VOICE_MESSAGES] ?: true,
-            notifyTextMessages = prefs[KEY_NOTIFY_TEXT_MESSAGES] ?: true
+            notifyTextMessages = prefs[KEY_NOTIFY_TEXT_MESSAGES] ?: true,
+            guestModeEnabled = prefs[KEY_GUEST_MODE] ?: false
         )
     }
 
@@ -76,6 +78,10 @@ class PreferencesManager(private val context: Context) {
         context.aajDataStore.edit { it[KEY_NOTIFY_TEXT_MESSAGES] = enabled }
     }
 
+    suspend fun setGuestModeEnabled(enabled: Boolean) {
+        context.aajDataStore.edit { it[KEY_GUEST_MODE] = enabled }
+    }
+
     companion object {
         private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
         private val KEY_READ_RECEIPTS = booleanPreferencesKey("read_receipts")
@@ -85,5 +91,6 @@ class PreferencesManager(private val context: Context) {
         private val KEY_NOTIFY_VIDEO_CALLS = booleanPreferencesKey("notify_video_calls")
         private val KEY_NOTIFY_VOICE_MESSAGES = booleanPreferencesKey("notify_voice_messages")
         private val KEY_NOTIFY_TEXT_MESSAGES = booleanPreferencesKey("notify_text_messages")
+        private val KEY_GUEST_MODE = booleanPreferencesKey("guest_mode_enabled")
     }
 }

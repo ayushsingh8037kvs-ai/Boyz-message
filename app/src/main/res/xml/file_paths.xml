@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path
+        name="voice_notes"
+        path="voice_notes/" />
+    <files-path
+        name="status_media"
+        path="status_media/" />
+</paths>

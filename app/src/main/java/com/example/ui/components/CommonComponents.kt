@@ -4,6 +4,9 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import androidx.core.content.FileProvider
+import java.io.File
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -94,13 +97,94 @@ fun copyToClipboard(context: Context, label: String, text: String) {
     cm.setPrimaryClip(ClipData.newPlainText(label, text))
 }
 
-fun shareText(context: Context, title: String, body: String) {
+fun shareText(context: Context, title: String, body: String): Boolean {
     val intent = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
         putExtra(Intent.EXTRA_SUBJECT, title)
         putExtra(Intent.EXTRA_TEXT, body)
     }
-    context.startActivity(Intent.createChooser(intent, title))
+    return runCatching {
+        val chooser = Intent.createChooser(intent, title).apply {
+            if (context !is android.app.Activity) {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+        context.startActivity(chooser)
+        true
+    }.getOrDefault(false)
+}
+
+fun shareMessage(
+    context: Context,
+    text: String,
+    mediaUri: String? = null,
+    mediaType: String? = null,
+    chooserTitle: String = "Share message"
+): Boolean {
+    val trimmedText = text.trim()
+    val intent = when {
+        mediaType == "VOICE" && !mediaUri.isNullOrBlank() -> {
+            val file = File(mediaUri)
+            if (!file.exists()) {
+                return shareText(context, chooserTitle, trimmedText.ifBlank { "Voice message" })
+            }
+            val uri = runCatching {
+                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            }.getOrNull() ?: return shareText(context, chooserTitle, trimmedText.ifBlank { "Voice message" })
+            Intent(Intent.ACTION_SEND).apply {
+                type = "audio/mp4"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                if (trimmedText.isNotBlank()) putExtra(Intent.EXTRA_TEXT, trimmedText)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+        mediaType == "IMAGE" && !mediaUri.isNullOrBlank() -> {
+            val parsed = runCatching {
+                when {
+                    mediaUri.startsWith("file://") -> {
+                        val file = File(java.net.URI(mediaUri))
+                        if (file.exists()) {
+                            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                        } else null
+                    }
+                    mediaUri.startsWith("content://") -> Uri.parse(mediaUri)
+                    else -> {
+                        val file = File(mediaUri)
+                        if (file.exists()) {
+                            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                        } else null
+                    }
+                }
+            }.getOrNull()
+            if (parsed != null) {
+                Intent(Intent.ACTION_SEND).apply {
+                    type = "image/*"
+                    putExtra(Intent.EXTRA_STREAM, parsed)
+                    if (trimmedText.isNotBlank()) putExtra(Intent.EXTRA_TEXT, trimmedText)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            } else {
+                return shareText(context, chooserTitle, trimmedText.ifBlank { "Photo message" })
+            }
+        }
+        else -> {
+            if (trimmedText.isBlank()) return false
+            return shareText(context, chooserTitle, trimmedText)
+        }
+    }
+
+    return runCatching {
+        val chooser = Intent.createChooser(intent, chooserTitle).apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (context !is android.app.Activity) {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+        context.startActivity(chooser)
+        true
+    }.getOrElse {
+        if (trimmedText.isNotBlank()) shareText(context, chooserTitle, trimmedText) else false
+    }
 }
 
 @Composable

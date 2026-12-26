@@ -3,7 +3,9 @@ package com.example.ui.screens
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
@@ -46,6 +48,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.Close
@@ -56,14 +60,13 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VideocamOff
-import androidx.compose.material.icons.rounded.VolumeOff
-import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -90,7 +93,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.notifications.AppNotificationHelper
 import com.example.ui.AajViewModel
 import com.example.ui.AppDestination
 import com.example.ui.components.MonogramAvatar
@@ -112,6 +118,7 @@ private enum class VideoQualityPreset(val label: String, val size: Size?) {
 @Composable
 fun VideoCallScreen(
     call: AppDestination.VideoCall,
+    cloudCallStatus: String? = null,
     onSendInCallMessage: (String) -> Unit,
     onEndCall: (durationSeconds: Int, qualityLabel: String) -> Unit
 ) {
@@ -125,8 +132,12 @@ fun VideoCallScreen(
     var isMicMuted by remember { mutableStateOf(false) }
     var isSpeakerOn by remember { mutableStateOf(call.callType == "VIDEO") }
     var useFrontCamera by remember { mutableStateOf(true) }
+    var availableCameraCount by remember { mutableIntStateOf(2) }
+    var cameraRetryKey by remember { mutableIntStateOf(0) }
     var videoQuality by remember { mutableStateOf(VideoQualityPreset.FHD_1080P) }
-    var callPhase by remember { mutableStateOf("Calling…") }
+    var callPhase by remember { mutableStateOf("Connecting…") }
+    var ringbackDone by remember { mutableStateOf(false) }
+    var callEnded by remember { mutableStateOf(false) }
     var elapsedSeconds by remember { mutableIntStateOf(0) }
     var cameraError by remember { mutableStateOf<String?>(null) }
     var micLevel by remember { mutableFloatStateOf(0f) }
@@ -149,16 +160,58 @@ fun VideoCallScreen(
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
-        hasCameraPermission = results[Manifest.permission.CAMERA] == true || hasCameraPermission
-        hasAudioPermission = results[Manifest.permission.RECORD_AUDIO] == true || hasAudioPermission
-        if (hasCameraPermission) cameraError = null
+        hasCameraPermission = results[Manifest.permission.CAMERA] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        hasAudioPermission = results[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (hasCameraPermission) {
+            cameraError = null
+            cameraRetryKey += 1
+        }
     }
 
     val currentQualityLabel = if (isVideoEnabled) videoQuality.label else "48kHz HD Audio"
 
-    BackHandler { onEndCall(elapsedSeconds, currentQualityLabel) }
+    fun finishCall() {
+        if (callEnded) return
+        callEnded = true
+        onEndCall(elapsedSeconds, currentQualityLabel)
+    }
 
-    // Request required permissions for BOTH Video and Voice calls
+    BackHandler { finishCall() }
+
+    // Cancel any lingering call ringtone notification when entering the active call screen
+    LaunchedEffect(Unit) {
+        AppNotificationHelper.cancelCallNotification(context)
+    }
+
+    // Re-sync camera/mic permissions if the user grants them from Android Settings and returns
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val camGranted = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.CAMERA
+                ) == PackageManager.PERMISSION_GRANTED
+                val micGranted = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+                if (camGranted && !hasCameraPermission) {
+                    cameraError = null
+                    cameraRetryKey += 1
+                }
+                hasCameraPermission = camGranted
+                hasAudioPermission = micGranted
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Request required permissions for Video or Voice calls
     LaunchedEffect(call.callType) {
         val needed = buildList {
             if (call.callType == "VIDEO" && !hasCameraPermission) add(Manifest.permission.CAMERA)
@@ -169,84 +222,157 @@ fun VideoCallScreen(
         }
     }
 
-    // Configure hardware AudioManager for communication mode & speaker/mute routing
+    // Configure audio focus + AudioManager for communication mode & speaker/mute routing
     DisposableEffect(Unit) {
         val previousMode = audioManager.mode
-        try {
+        var focusRequest: AudioFocusRequest? = null
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+                focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                    .setAudioAttributes(attrs)
+                    .setAcceptsDelayedFocusGain(false)
+                    .setOnAudioFocusChangeListener { }
+                    .build()
+                audioManager.requestAudioFocus(focusRequest)
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.requestAudioFocus(
+                    null,
+                    AudioManager.STREAM_VOICE_CALL,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+                )
+            }
+        }
+        runCatching {
             audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-        } catch (_: Exception) {
         }
         onDispose {
-            try {
-                audioManager.isMicrophoneMute = false
+            runCatching { audioManager.isMicrophoneMute = false }
+            runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     audioManager.clearCommunicationDevice()
                 } else {
                     @Suppress("DEPRECATION")
                     audioManager.isSpeakerphoneOn = false
                 }
-                audioManager.mode = previousMode
-            } catch (_: Exception) {
+            }
+            runCatching { audioManager.mode = previousMode }
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+                } else {
+                    @Suppress("DEPRECATION")
+                    audioManager.abandonAudioFocus(null)
+                }
             }
         }
     }
 
     LaunchedEffect(isMicMuted) {
-        try {
+        runCatching {
             audioManager.isMicrophoneMute = isMicMuted
-        } catch (_: Exception) {
         }
     }
 
     LaunchedEffect(isSpeakerOn) {
-        try {
+        runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 if (isSpeakerOn) {
                     val speaker = audioManager.availableCommunicationDevices.firstOrNull {
                         it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
                     }
-                    if (speaker != null) audioManager.setCommunicationDevice(speaker)
+                    if (speaker != null) {
+                        audioManager.setCommunicationDevice(speaker)
+                    }
                 } else {
-                    audioManager.clearCommunicationDevice()
+                    val earpiece = audioManager.availableCommunicationDevices.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+                    }
+                    if (earpiece != null) {
+                        audioManager.setCommunicationDevice(earpiece)
+                    } else {
+                        audioManager.clearCommunicationDevice()
+                    }
                 }
             } else {
                 @Suppress("DEPRECATION")
                 audioManager.isSpeakerphoneOn = isSpeakerOn
             }
-        } catch (_: Exception) {
         }
     }
 
-    // Fast Calling -> Ringing -> Connected timer with brief off-thread ringback tone
-    LaunchedEffect(Unit) {
-        callPhase = "Connecting…"
-        withContext(Dispatchers.Default) {
-            val tone = try {
-                ToneGenerator(AudioManager.STREAM_VOICE_CALL, 36)
-            } catch (_: Exception) {
-                null
-            }
-            try {
-                tone?.startTone(ToneGenerator.TONE_SUP_RINGTONE, 300)
-                delay(350)
-                tone?.stopTone()
-            } finally {
-                try {
-                    tone?.release()
-                } catch (_: Exception) {
+    // Live Firestore call status sync (for cloud calls) or fast local simulator timer
+    LaunchedEffect(call.cloudCallId, cloudCallStatus) {
+        if (call.cloudCallId != null) {
+            when (cloudCallStatus) {
+                "ACCEPTED" -> {
+                    ringbackDone = true
+                    callPhase = "Connected"
+                    while (isActive) {
+                        delay(1000)
+                        elapsedSeconds += 1
+                    }
+                }
+                "DECLINED" -> {
+                    callPhase = "Call declined"
+                    delay(900)
+                    finishCall()
+                }
+                "ENDED" -> {
+                    callPhase = "Call ended"
+                    delay(600)
+                    finishCall()
+                }
+                else -> {
+                    callPhase = "Ringing ${call.contactName}…"
+                    withContext(Dispatchers.Default) {
+                        var tone: ToneGenerator? = null
+                        try {
+                            tone = ToneGenerator(AudioManager.STREAM_VOICE_CALL, 30)
+                            while (isActive && !callEnded) {
+                                tone.startTone(ToneGenerator.TONE_SUP_RINGTONE, 450)
+                                delay(2200)
+                            }
+                        } catch (_: Exception) {
+                            // Ignore tone failures on headless/muted devices
+                        } finally {
+                            runCatching { tone?.stopTone() }
+                            runCatching { tone?.release() }
+                        }
+                    }
                 }
             }
-        }
-        callPhase = "Connected"
-        while (isActive) {
-            delay(1000)
-            elapsedSeconds += 1
+        } else {
+            callPhase = "Connecting…"
+            withContext(Dispatchers.Default) {
+                var tone: ToneGenerator? = null
+                try {
+                    tone = ToneGenerator(AudioManager.STREAM_VOICE_CALL, 36)
+                    tone.startTone(ToneGenerator.TONE_SUP_RINGTONE, 280)
+                    delay(320)
+                    tone.stopTone()
+                } catch (_: Exception) {
+                    delay(200)
+                } finally {
+                    runCatching { tone?.release() }
+                }
+            }
+            ringbackDone = true
+            callPhase = "Connected"
+            while (isActive) {
+                delay(1000)
+                elapsedSeconds += 1
+            }
         }
     }
 
-    // Real live microphone RMS amplitude sampling for voice waveform indicator
-    LaunchedEffect(hasAudioPermission, isMicMuted) {
-        if (!hasAudioPermission || isMicMuted) {
+    // Real live microphone RMS amplitude sampling (starts after ringback to avoid audio HAL conflicts)
+    LaunchedEffect(hasAudioPermission, isMicMuted, ringbackDone) {
+        if (!hasAudioPermission || isMicMuted || !ringbackDone) {
             micLevel = 0f
             return@LaunchedEffect
         }
@@ -259,16 +385,32 @@ fun VideoCallScreen(
             )
             if (minBuf <= 0) return@withContext
             val bufferSize = minBuf.coerceAtLeast(2048)
+
+            fun createAudioRecord(source: Int): AudioRecord? {
+                return try {
+                    val candidate = AudioRecord(
+                        source,
+                        sampleRate,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                        bufferSize
+                    )
+                    if (candidate.state == AudioRecord.STATE_INITIALIZED) {
+                        candidate
+                    } else {
+                        runCatching { candidate.release() }
+                        null
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+            }
+
             var record: AudioRecord? = null
             try {
-                record = AudioRecord(
-                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                    sampleRate,
-                    AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                    bufferSize
-                )
-                if (record.state != AudioRecord.STATE_INITIALIZED) return@withContext
+                record = createAudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+                    ?: createAudioRecord(MediaRecorder.AudioSource.MIC)
+                    ?: return@withContext
                 record.startRecording()
                 val buffer = ShortArray(256)
                 while (isActive) {
@@ -290,14 +432,8 @@ fun VideoCallScreen(
             } catch (_: Exception) {
                 micLevel = 0f
             } finally {
-                try {
-                    record?.stop()
-                } catch (_: Exception) {
-                }
-                try {
-                    record?.release()
-                } catch (_: Exception) {
-                }
+                runCatching { record?.stop() }
+                runCatching { record?.release() }
                 micLevel = 0f
             }
         }
@@ -316,51 +452,81 @@ fun VideoCallScreen(
         if (isVideoEnabled && hasCameraPermission && cameraError == null) {
             val previewView = remember {
                 PreviewView(context).apply {
-                    implementationMode = PreviewView.ImplementationMode.PERFORMANCE
+                    implementationMode = PreviewView.ImplementationMode.COMPATIBLE
                     scaleType = PreviewView.ScaleType.FILL_CENTER
                 }
             }
 
-            DisposableEffect(useFrontCamera, videoQuality, lifecycleOwner) {
+            DisposableEffect(useFrontCamera, videoQuality, lifecycleOwner, hasCameraPermission, cameraRetryKey) {
+                var disposed = false
                 var activeProvider: ProcessCameraProvider? = null
                 val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
                 val listener = Runnable {
+                    if (disposed) return@Runnable
                     try {
                         val cameraProvider = cameraProviderFuture.get()
+                        if (disposed) return@Runnable
                         activeProvider = cameraProvider
-                        val previewBuilder = Preview.Builder()
-                        videoQuality.size?.let { target ->
-                            val selector = ResolutionSelector.Builder()
-                                .setResolutionStrategy(
-                                    ResolutionStrategy(
-                                        target,
-                                        ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
-                                    )
-                                )
-                                .build()
-                            previewBuilder.setResolutionSelector(selector)
+
+                        val hasFront = runCatching {
+                            cameraProvider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA)
+                        }.getOrDefault(false)
+                        val hasBack = runCatching {
+                            cameraProvider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)
+                        }.getOrDefault(false)
+                        availableCameraCount = cameraProvider.availableCameraInfos.size
+
+                        val selector = when {
+                            useFrontCamera && hasFront -> CameraSelector.DEFAULT_FRONT_CAMERA
+                            !useFrontCamera && hasBack -> CameraSelector.DEFAULT_BACK_CAMERA
+                            hasFront -> CameraSelector.DEFAULT_FRONT_CAMERA
+                            hasBack -> CameraSelector.DEFAULT_BACK_CAMERA
+                            else -> cameraProvider.availableCameraInfos.firstOrNull()?.cameraSelector
                         }
-                        val preview = previewBuilder.build().also {
-                            it.setSurfaceProvider(previewView.surfaceProvider)
+                        if (selector == null) {
+                            cameraError = "No camera found on this device"
+                            return@Runnable
                         }
-                        val selector = if (useFrontCamera) {
-                            CameraSelector.DEFAULT_FRONT_CAMERA
-                        } else {
-                            CameraSelector.DEFAULT_BACK_CAMERA
+
+                        fun buildPreview(useTargetSize: Boolean): Preview {
+                            val builder = Preview.Builder()
+                            if (useTargetSize) {
+                                videoQuality.size?.let { target ->
+                                    val resSelector = ResolutionSelector.Builder()
+                                        .setResolutionStrategy(
+                                            ResolutionStrategy(
+                                                target,
+                                                ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
+                                            )
+                                        )
+                                        .build()
+                                    builder.setResolutionSelector(resSelector)
+                                }
+                            }
+                            return builder.build().also {
+                                it.setSurfaceProvider(previewView.surfaceProvider)
+                            }
                         }
+
                         cameraProvider.unbindAll()
-                        cameraProvider.bindToLifecycle(lifecycleOwner, selector, preview)
-                        cameraError = null
+                        val bound = runCatching {
+                            cameraProvider.bindToLifecycle(lifecycleOwner, selector, buildPreview(true))
+                        }.isSuccess || runCatching {
+                            cameraProvider.unbindAll()
+                            cameraProvider.bindToLifecycle(lifecycleOwner, selector, buildPreview(false))
+                        }.isSuccess
+
+                        cameraError = if (bound) null else "Camera unavailable on this device"
                     } catch (_: Exception) {
-                        cameraError = "Camera unavailable on this device"
+                        if (!disposed) {
+                            cameraError = "Camera unavailable on this device"
+                        }
                     }
                 }
                 cameraProviderFuture.addListener(listener, ContextCompat.getMainExecutor(context))
                 onDispose {
-                    try {
-                        activeProvider?.unbindAll()
-                    } catch (_: Exception) {
-                    }
+                    disposed = true
+                    runCatching { activeProvider?.unbindAll() }
                 }
             }
 
@@ -513,9 +679,13 @@ fun VideoCallScreen(
                             )
                             Button(
                                 onClick = {
-                                    permissionLauncher.launch(
-                                        arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
-                                    )
+                                    val needed = buildList {
+                                        if (isVideoEnabled && !hasCameraPermission) add(Manifest.permission.CAMERA)
+                                        if (!hasAudioPermission) add(Manifest.permission.RECORD_AUDIO)
+                                    }
+                                    if (needed.isNotEmpty()) {
+                                        permissionLauncher.launch(needed.toTypedArray())
+                                    }
                                 }
                             ) {
                                 Text("Enable Permissions")
@@ -524,11 +694,27 @@ fun VideoCallScreen(
                     }
                 } else if (cameraError != null && isVideoEnabled) {
                     Spacer(Modifier.height(12.dp))
-                    Text(
-                        text = cameraError.orEmpty(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFFD5E3DF)
-                    )
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = cameraError.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFFD5E3DF),
+                            textAlign = TextAlign.Center
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                cameraError = null
+                                cameraRetryKey += 1
+                            },
+                            border = BorderStroke(1.dp, EmeraldPrimaryDark.copy(alpha = 0.7f)),
+                            modifier = Modifier.testTag("retry_camera_button")
+                        ) {
+                            Text("Retry Camera", color = EmeraldPrimaryDark)
+                        }
+                    }
                 }
             }
 
@@ -595,7 +781,11 @@ fun VideoCallScreen(
                 }
 
                 Text(
-                    text = "On-device HD calling simulator · Live camera, mic & audio routing.",
+                    text = if (call.cloudCallId != null) {
+                        "Live call signaling & messages via Firebase · Camera/mic preview on-device."
+                    } else {
+                        "On-device HD calling simulator · Live camera, mic & audio routing."
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = Color.White.copy(alpha = 0.65f),
                     textAlign = TextAlign.Center
@@ -632,10 +822,17 @@ fun VideoCallScreen(
                             icon = Icons.Rounded.Cameraswitch,
                             label = "Flip",
                             isActive = false,
-                            onClick = { useFrontCamera = !useFrontCamera }
+                            onClick = {
+                                if (availableCameraCount > 1) {
+                                    useFrontCamera = !useFrontCamera
+                                } else {
+                                    cameraError = null
+                                    cameraRetryKey += 1
+                                }
+                            }
                         )
                         CallControlButton(
-                            icon = if (isSpeakerOn) Icons.Rounded.VolumeUp else Icons.Rounded.VolumeOff,
+                            icon = if (isSpeakerOn) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
                             label = "Speaker",
                             isActive = isSpeakerOn,
                             onClick = { isSpeakerOn = !isSpeakerOn }
@@ -655,7 +852,7 @@ fun VideoCallScreen(
                     modifier = Modifier
                         .size(66.dp)
                         .clip(CircleShape)
-                        .clickable { onEndCall(elapsedSeconds, currentQualityLabel) }
+                        .clickable { finishCall() }
                         .testTag("end_call_button")
                 ) {
                     Box(contentAlignment = Alignment.Center) {

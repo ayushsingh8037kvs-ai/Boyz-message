@@ -1,0 +1,171 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile scoped strictly to the owning Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the profile owner."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name shown in chats."
+        },
+        "personalId": {
+          "type": "string",
+          "description": "Shareable Personal ID code used by friends to locate the account in directory."
+        },
+        "bio": {
+          "type": "string",
+          "description": "Optional short profile bio."
+        },
+        "email": {
+          "type": "string",
+          "description": "Private account email visible only to the owner."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set once on creation via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated on every write via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "displayName", "personalId", "createdAt", "updatedAt"]
+    },
+    "DirectoryEntry": {
+      "title": "DirectoryEntry",
+      "description": "Non-PII lookup record mapping a Personal ID code to a Firebase Auth UID so friends can start cloud chats.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID associated with this Personal ID."
+        },
+        "personalId": {
+          "type": "string",
+          "description": "Uppercase Personal ID code matching the document ID."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Public display name shown when adding a friend."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "personalId", "displayName", "updatedAt"]
+    },
+    "CloudConversation": {
+      "title": "CloudConversation",
+      "description": "Shared real-time conversation between signed-in friends or family members.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Conversation title."
+        },
+        "createdByUid": {
+          "type": "string",
+          "description": "UID of the user who created the conversation."
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "Bounded list (1-20) of participant Firebase Auth UIDs."
+        },
+        "lastMessagePreview": {
+          "type": "string",
+          "description": "Optional short preview of the most recent message."
+        },
+        "lastMessageSenderUid": {
+          "type": "string",
+          "description": "Optional UID of the sender of the most recent message."
+        },
+        "lastMessageAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Optional server timestamp of the most recent message."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable creation timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last modification timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["title", "createdByUid", "memberUids", "createdAt", "updatedAt"]
+    },
+    "CloudMessage": {
+      "title": "CloudMessage",
+      "description": "Individual message inside a shared cloud conversation with denormalized memberUids and read receipts.",
+      "type": "object",
+      "properties": {
+        "senderUid": {
+          "type": "string",
+          "description": "UID of the message sender."
+        },
+        "senderName": {
+          "type": "string",
+          "description": "Display name of the message sender."
+        },
+        "text": {
+          "type": "string",
+          "description": "Message body text."
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "Denormalized bounded list (1-20) of conversation participant UIDs."
+        },
+        "mediaType": {
+          "type": "string",
+          "enum": ["TEXT", "IMAGE", "VOICE", "CALL_VIDEO", "CALL_VOICE"],
+          "description": "Message category."
+        },
+        "readByUids": {
+          "type": "array",
+          "description": "Bounded list (0-20) of participant UIDs who have seen the message."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable creation timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["senderUid", "senderName", "text", "memberUids", "readByUids", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile documents readable and writable only by the owning user."
+    },
+    "/directory/{personalId}": {
+      "schema": { "$ref": "#/entities/DirectoryEntry" },
+      "description": "Public non-PII lookup table for finding friends by Personal ID code."
+    },
+    "/conversations/{convId}": {
+      "schema": { "$ref": "#/entities/CloudConversation" },
+      "description": "Shared cloud conversations accessible only to listed memberUids."
+    },
+    "/conversations/{convId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/CloudMessage" },
+      "description": "Real-time messages inside a shared cloud conversation."
+    }
+  }
+}

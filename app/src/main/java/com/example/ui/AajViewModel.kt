@@ -34,13 +34,16 @@ enum class MainTab(val label: String) {
 sealed class AppDestination {
     data object Home : AppDestination()
     data class ChatThread(val conversationId: String) : AppDestination()
+    data class CloudChatThread(val conversationId: String) : AppDestination()
     data class VideoCall(
         val contactId: String,
         val contactName: String,
         val contactPersonalId: String,
         val avatarColorHex: String,
         val callType: String, // "VIDEO" or "VOICE"
-        val conversationId: String? = null
+        val conversationId: String? = null,
+        val cloudCallId: String? = null,
+        val cloudConversationId: String? = null
     ) : AppDestination()
     data class StatusViewer(val statusId: String) : AppDestination()
     data class CommunityDetail(val communityId: String) : AppDestination()
@@ -154,7 +157,12 @@ class AajViewModel(private val repository: AajRepository) : ViewModel() {
     }
 
     fun navigateTo(destination: AppDestination) {
-        _backStack.value = _backStack.value + destination
+        val current = _backStack.value
+        _backStack.value = if (destination is AppDestination.VideoCall && current.lastOrNull() is AppDestination.VideoCall) {
+            current.dropLast(1) + destination
+        } else {
+            current + destination
+        }
     }
 
     fun navigateBack(): Boolean {
@@ -294,6 +302,17 @@ class AajViewModel(private val repository: AajRepository) : ViewModel() {
         }
     }
 
+    fun forwardMessage(targetConversationId: String, message: DecryptedMessage) {
+        val targetTitle = conversations.value.firstOrNull { it.id == targetConversationId }?.title ?: "chat"
+        sendMessage(
+            conversationId = targetConversationId,
+            text = message.text,
+            mediaUri = message.mediaUri,
+            mediaType = message.mediaType
+        )
+        _snackbarEvents.tryEmit("Forwarded to $targetTitle")
+    }
+
     fun togglePinned(conversationId: String, pinned: Boolean) {
         viewModelScope.launch {
             repository.toggleConversationPinned(conversationId, pinned)
@@ -415,18 +434,6 @@ class AajViewModel(private val repository: AajRepository) : ViewModel() {
 
     fun startCall(contact: ContactEntity, callType: String) {
         val convId = conversations.value.firstOrNull { it.contactId == contact.id && it.type == "DIRECT" }?.id
-        if (privacyPrefs.value.notifyVideoCalls) {
-            _notificationEvents.tryEmit(
-                AppNotificationEvent.CallAlert(
-                    contactId = contact.id,
-                    contactName = contact.displayName,
-                    personalId = contact.personalId,
-                    avatarColorHex = contact.avatarColorHex,
-                    callType = callType,
-                    conversationId = convId
-                )
-            )
-        }
         navigateTo(
             AppDestination.VideoCall(
                 contactId = contact.id,
@@ -442,18 +449,6 @@ class AajViewModel(private val repository: AajRepository) : ViewModel() {
     fun startQuickSimulatedCall(name: String, callType: String) {
         val cleanName = name.trim().ifBlank { "Vaibhav Call Test" }
         val contactId = "sim_${cleanName.lowercase().replace(" ", "_")}"
-        if (privacyPrefs.value.notifyVideoCalls) {
-            _notificationEvents.tryEmit(
-                AppNotificationEvent.CallAlert(
-                    contactId = contactId,
-                    contactName = cleanName,
-                    personalId = "HD-SIMULATOR",
-                    avatarColorHex = "#006B5E",
-                    callType = callType,
-                    conversationId = null
-                )
-            )
-        }
         navigateTo(
             AppDestination.VideoCall(
                 contactId = contactId,
@@ -470,18 +465,6 @@ class AajViewModel(private val repository: AajRepository) : ViewModel() {
         val matchedContact = contacts.value.firstOrNull { it.id == conversation.contactId }
         val contactId = matchedContact?.id ?: conversation.id
         val personalId = matchedContact?.personalId ?: conversation.description.removePrefix("ID: ").ifBlank { "GROUP-CALL" }
-        if (privacyPrefs.value.notifyVideoCalls) {
-            _notificationEvents.tryEmit(
-                AppNotificationEvent.CallAlert(
-                    contactId = contactId,
-                    contactName = conversation.title,
-                    personalId = personalId,
-                    avatarColorHex = conversation.avatarColorHex,
-                    callType = callType,
-                    conversationId = conversation.id
-                )
-            )
-        }
         navigateTo(
             AppDestination.VideoCall(
                 contactId = contactId,
@@ -496,18 +479,6 @@ class AajViewModel(private val repository: AajRepository) : ViewModel() {
 
     fun startCallFromLog(log: CallLogEntity, callType: String = log.callType) {
         val convId = conversations.value.firstOrNull { it.contactId == log.contactId && it.type == "DIRECT" }?.id
-        if (privacyPrefs.value.notifyVideoCalls) {
-            _notificationEvents.tryEmit(
-                AppNotificationEvent.CallAlert(
-                    contactId = log.contactId,
-                    contactName = log.contactName,
-                    personalId = log.contactPersonalId,
-                    avatarColorHex = log.avatarColorHex,
-                    callType = callType,
-                    conversationId = convId
-                )
-            )
-        }
         navigateTo(
             AppDestination.VideoCall(
                 contactId = log.contactId,
@@ -540,6 +511,27 @@ class AajViewModel(private val repository: AajRepository) : ViewModel() {
         )
     }
 
+    fun openCloudCall(
+        cloudCallId: String,
+        cloudConversationId: String,
+        peerUid: String,
+        peerName: String,
+        callType: String
+    ) {
+        navigateTo(
+            AppDestination.VideoCall(
+                contactId = peerUid,
+                contactName = peerName,
+                contactPersonalId = "CLOUD-CALL",
+                avatarColorHex = "#006B5E",
+                callType = callType,
+                conversationId = null,
+                cloudCallId = cloudCallId,
+                cloudConversationId = cloudConversationId
+            )
+        )
+    }
+
     fun sendInCallMessage(call: AppDestination.VideoCall, text: String) {
         val clean = text.trim()
         if (clean.isEmpty()) return
@@ -560,30 +552,36 @@ class AajViewModel(private val repository: AajRepository) : ViewModel() {
         durationSeconds: Int,
         qualityLabel: String = if (call.callType == "VIDEO") "1080p HD" else "48kHz HD"
     ) {
-        viewModelScope.launch {
-            repository.logCall(
-                contactId = call.contactId,
-                contactName = call.contactName,
-                contactPersonalId = call.contactPersonalId,
-                avatarColorHex = call.avatarColorHex,
-                callType = call.callType,
-                direction = "OUTGOING",
-                durationSeconds = durationSeconds
-            )
-            val convId = call.conversationId
-                ?: conversations.value.firstOrNull { it.contactId == call.contactId && it.type == "DIRECT" }?.id
-            if (!convId.isNullOrBlank()) {
-                val label = if (call.callType == "VIDEO") "Video call" else "Voice call"
-                val mediaType = if (call.callType == "VIDEO") "CALL_VIDEO" else "CALL_VOICE"
-                repository.sendEncryptedMessage(
-                    conversationId = convId,
-                    text = "$label · ${formatDuration(durationSeconds)} · $qualityLabel",
-                    mediaUri = durationSeconds.toString(),
-                    mediaType = mediaType
-                )
-            }
+        if (_backStack.value.lastOrNull() is AppDestination.VideoCall) {
             navigateBack()
-            _snackbarEvents.tryEmit("${if (call.callType == "VIDEO") "Video" else "Voice"} call ended · ${formatDuration(durationSeconds)}")
+        }
+        val callLabel = if (call.callType == "VIDEO") "Video" else "Voice"
+        _snackbarEvents.tryEmit("$callLabel call ended · ${formatDuration(durationSeconds)}")
+        viewModelScope.launch {
+            runCatching {
+                repository.logCall(
+                    contactId = call.contactId,
+                    contactName = call.contactName,
+                    contactPersonalId = call.contactPersonalId,
+                    avatarColorHex = call.avatarColorHex,
+                    callType = call.callType,
+                    direction = "OUTGOING",
+                    durationSeconds = durationSeconds
+                )
+                if (call.cloudConversationId == null) {
+                    val convId = call.conversationId
+                        ?: conversations.value.firstOrNull { it.contactId == call.contactId && it.type == "DIRECT" }?.id
+                    if (!convId.isNullOrBlank()) {
+                        val mediaType = if (call.callType == "VIDEO") "CALL_VIDEO" else "CALL_VOICE"
+                        repository.sendEncryptedMessage(
+                            conversationId = convId,
+                            text = "$callLabel call · ${formatDuration(durationSeconds)} · $qualityLabel",
+                            mediaUri = durationSeconds.toString(),
+                            mediaType = mediaType
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -624,6 +622,10 @@ class AajViewModel(private val repository: AajRepository) : ViewModel() {
 
     fun setNotifyTextMessages(enabled: Boolean) {
         viewModelScope.launch { repository.preferencesManager.setNotifyTextMessages(enabled) }
+    }
+
+    fun setGuestModeEnabled(enabled: Boolean) {
+        viewModelScope.launch { repository.preferencesManager.setGuestModeEnabled(enabled) }
     }
 
     companion object {

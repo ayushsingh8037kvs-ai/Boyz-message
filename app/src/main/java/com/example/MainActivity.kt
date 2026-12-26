@@ -28,10 +28,15 @@ import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.DataUsage
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.DataUsage
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -39,15 +44,19 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -55,6 +64,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.crypto.EncryptionManager
@@ -62,14 +72,23 @@ import com.example.data.AajDatabase
 import com.example.data.AajRepository
 import com.example.data.PreferencesManager
 import com.example.data.ThemeMode
+import com.example.firebase.CloudMessagingRepository
+import com.example.firebase.CloudUiState
+import com.example.firebase.signOutFromGoogle
 import com.example.notifications.AppNotificationHelper
 import com.example.ui.AajViewModel
 import com.example.ui.AppDestination
 import com.example.ui.AppNotificationEvent
+import com.example.ui.CloudViewModel
 import com.example.ui.MainTab
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.flow.MutableStateFlow
+import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CallsScreen
 import com.example.ui.screens.ChatThreadScreen
+import com.example.ui.screens.CloudChatThreadScreen
 import com.example.ui.screens.CommunitiesScreen
 import com.example.ui.screens.CommunityDetailScreen
 import com.example.ui.screens.FindFriendsScreen
@@ -94,6 +113,7 @@ class MainActivity : ComponentActivity() {
         val encryption = EncryptionManager(applicationContext)
         val prefs = PreferencesManager(applicationContext)
         val repository = AajRepository(db.aajDao(), encryption, prefs)
+        val cloudRepository = CloudMessagingRepository(applicationContext)
 
         setContent {
             val viewModel: AajViewModel = viewModel(factory = AajViewModel.factory(repository))
@@ -105,12 +125,57 @@ class MainActivity : ComponentActivity() {
                 ThemeMode.DARK -> true
             }
 
+            var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+            DisposableEffect(Unit) {
+                val listener = FirebaseAuth.AuthStateListener { auth ->
+                    currentUser = auth.currentUser
+                }
+                Firebase.auth.addAuthStateListener(listener)
+                onDispose { Firebase.auth.removeAuthStateListener(listener) }
+            }
+
             AajChatTheme(darkTheme = darkTheme) {
-                AajChatApp(
-                    viewModel = viewModel,
-                    pendingIntent = navIntent,
-                    onIntentConsumed = { pendingNavIntent.value = null }
-                )
+                val user = currentUser
+                if (user != null) {
+                    val uid = user.uid
+                    key(uid) {
+                        val cloudViewModel: CloudViewModel = viewModel(
+                            key = uid,
+                            factory = CloudViewModel.factory(uid, cloudRepository)
+                        )
+                        AajChatApp(
+                            viewModel = viewModel,
+                            cloudViewModel = cloudViewModel,
+                            currentUserId = uid,
+                            isGuestMode = false,
+                            cloudUserEmail = user.email,
+                            cloudUserDisplayName = user.displayName,
+                            pendingIntent = navIntent,
+                            onIntentConsumed = { pendingNavIntent.value = null }
+                        )
+                    }
+                } else if (privacyPrefs.guestModeEnabled) {
+                    AajChatApp(
+                        viewModel = viewModel,
+                        cloudViewModel = null,
+                        currentUserId = "",
+                        isGuestMode = true,
+                        cloudUserEmail = null,
+                        cloudUserDisplayName = null,
+                        pendingIntent = navIntent,
+                        onIntentConsumed = { pendingNavIntent.value = null }
+                    )
+                } else {
+                    AuthScreen(
+                        onAuthSuccess = {
+                            viewModel.setGuestModeEnabled(false)
+                            currentUser = Firebase.auth.currentUser
+                        },
+                        onContinueAsGuest = {
+                            viewModel.setGuestModeEnabled(true)
+                        }
+                    )
+                }
             }
         }
     }
@@ -125,15 +190,37 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun AajChatApp(
     viewModel: AajViewModel,
+    cloudViewModel: CloudViewModel?,
+    currentUserId: String,
+    isGuestMode: Boolean = false,
+    cloudUserEmail: String? = null,
+    cloudUserDisplayName: String? = null,
     pendingIntent: Intent? = null,
     onIntentConsumed: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
     val isInitialized by viewModel.isInitialized.collectAsStateWithLifecycle()
     val profile by viewModel.profile.collectAsStateWithLifecycle()
     val contacts by viewModel.contacts.collectAsStateWithLifecycle()
     val friends by viewModel.friends.collectAsStateWithLifecycle()
     val conversations by viewModel.conversations.collectAsStateWithLifecycle()
+    val cloudConversationsState = if (cloudViewModel != null) {
+        cloudViewModel.conversationsState.collectAsStateWithLifecycle().value
+    } else {
+        CloudUiState.Success(emptyList())
+    }
+    val cloudCalls = if (cloudViewModel != null) {
+        cloudViewModel.callsState.collectAsStateWithLifecycle().value
+    } else {
+        emptyList()
+    }
+    val incomingRingingCall = if (cloudViewModel != null) {
+        cloudViewModel.incomingRingingCall.collectAsStateWithLifecycle().value
+    } else {
+        null
+    }
     val statuses by viewModel.statuses.collectAsStateWithLifecycle()
     val communities by viewModel.communities.collectAsStateWithLifecycle()
     val callLogs by viewModel.callLogs.collectAsStateWithLifecycle()
@@ -146,6 +233,7 @@ fun AajChatApp(
 
     val snackbarHostState = remember { SnackbarHostState() }
     var askedNotifAtLaunch by rememberSaveable { mutableStateOf(false) }
+    var lastNotifiedCloudCallId by rememberSaveable { mutableStateOf<String?>(null) }
 
     val launchNotifPermission = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -171,6 +259,40 @@ fun AajChatApp(
     LaunchedEffect(Unit) {
         viewModel.snackbarEvents.collect { message ->
             snackbarHostState.showSnackbar(message)
+        }
+    }
+
+    LaunchedEffect(cloudViewModel) {
+        cloudViewModel?.events?.collect { message ->
+            snackbarHostState.showSnackbar(message)
+        }
+    }
+
+    LaunchedEffect(cloudViewModel, currentUserId, profile?.personalId, profile?.displayName, profile?.bio) {
+        val cvm = cloudViewModel ?: return@LaunchedEffect
+        val p = profile ?: return@LaunchedEffect
+        val effectiveName = p.displayName.ifBlank { cloudUserDisplayName ?: "Member" }
+        cvm.syncProfile(
+            displayName = effectiveName,
+            personalId = p.personalId,
+            bio = p.bio,
+            email = cloudUserEmail
+        )
+    }
+
+    LaunchedEffect(incomingRingingCall?.id) {
+        val call = incomingRingingCall ?: return@LaunchedEffect
+        if (call.id.isNotBlank() && call.id != lastNotifiedCloudCallId && privacyPrefs.notifyVideoCalls) {
+            lastNotifiedCloudCallId = call.id
+            AppNotificationHelper.showCallNotification(
+                context = context,
+                contactName = call.callerName,
+                personalId = "CLOUD-CALL",
+                callType = call.callType,
+                contactId = call.callerUid,
+                avatarColorHex = "#006B5E",
+                conversationId = call.conversationId
+            )
         }
     }
 
@@ -296,6 +418,25 @@ fun AajChatApp(
                                     onToggleFavorite = viewModel::toggleConversationFavorite,
                                     onDeleteConversation = viewModel::deleteConversation,
                                     onCreateGroup = { name, desc, ids -> viewModel.createGroup(name, desc, ids) },
+                                    cloudConversationsState = cloudConversationsState,
+                                    currentUserId = currentUserId,
+                                    isGuestMode = isGuestMode,
+                                    onOpenCloudChat = { cloudConvId ->
+                                        viewModel.navigateTo(AppDestination.CloudChatThread(cloudConvId))
+                                    },
+                                    onStartCloudChatByCode = { code ->
+                                        cloudViewModel?.startCloudChatByPersonalId(
+                                            personalIdCode = code,
+                                            myDisplayName = activeProfile.displayName.ifBlank { cloudUserDisplayName ?: "Member" },
+                                            onOpened = { convId ->
+                                                viewModel.navigateTo(AppDestination.CloudChatThread(convId))
+                                            }
+                                        )
+                                    },
+                                    onRequestGoogleSignIn = {
+                                        viewModel.setGuestModeEnabled(false)
+                                    },
+                                    onShowMessage = viewModel::showMessage,
                                     modifier = contentMod
                                 )
 
@@ -392,13 +533,20 @@ fun AajChatApp(
                             viewModel.markOutgoingMessagesSeen(destination.conversationId)
                         }
                     }
+                    val otherConversations = remember(conversations, destination.conversationId) {
+                        conversations.filter { it.id != destination.conversationId }
+                    }
                     ChatThreadScreen(
                         conversation = conv,
                         contact = matchedContact,
                         messages = msgs,
+                        otherConversations = otherConversations,
                         onBack = { viewModel.navigateBack() },
                         onSendMessage = { text, uri, type ->
                             viewModel.sendMessage(destination.conversationId, text, uri, type)
+                        },
+                        onForwardMessage = { targetConvId, msg ->
+                            viewModel.forwardMessage(targetConvId, msg)
                         },
                         onToggleReaction = viewModel::toggleReaction,
                         onDeleteMessage = viewModel::deleteMessage,
@@ -416,11 +564,119 @@ fun AajChatApp(
                     )
                 }
 
+                is AppDestination.CloudChatThread -> {
+                    val cvm = cloudViewModel
+                    if (cvm == null) {
+                        LaunchedEffect(Unit) { viewModel.navigateBack() }
+                    } else {
+                        val cloudConv = remember(cloudConversationsState, destination.conversationId) {
+                            (cloudConversationsState as? CloudUiState.Success)
+                                ?.data
+                                ?.firstOrNull { it.id == destination.conversationId }
+                        }
+                        val cloudMsgsState by remember(destination.conversationId) {
+                            cvm.observeMessagesState(destination.conversationId)
+                        }.collectAsStateWithLifecycle(initialValue = CloudUiState.Loading)
+                        val myName = activeProfile.displayName.ifBlank { cloudUserDisplayName ?: "Member" }
+                        val peerTitle = cloudConv?.displayTitleFor(currentUserId) ?: "Cloud Friend"
+
+                        CloudChatThreadScreen(
+                            conversation = cloudConv,
+                            messagesState = cloudMsgsState,
+                            currentUserId = currentUserId,
+                            readReceiptsEnabled = privacyPrefs.readReceiptsEnabled,
+                            onBack = { viewModel.navigateBack() },
+                            onSendMessage = { text, onResult ->
+                                cvm.sendMessage(
+                                    conversationId = destination.conversationId,
+                                    memberUids = cloudConv?.memberUids ?: listOf(currentUserId),
+                                    senderName = myName,
+                                    text = text,
+                                    onResult = onResult
+                                )
+                            },
+                            onMarkMessagesSeen = { msgs ->
+                                cvm.markMessagesSeen(destination.conversationId, msgs)
+                            },
+                            onDeleteMessage = { msgId ->
+                                cvm.deleteMessage(destination.conversationId, msgId)
+                            },
+                            onStartVideoCall = {
+                                cvm.startCloudCall(
+                                    conversationId = destination.conversationId,
+                                    memberUids = cloudConv?.memberUids ?: listOf(currentUserId),
+                                    callerName = myName,
+                                    calleeName = peerTitle,
+                                    callType = "VIDEO",
+                                    onCreated = { call ->
+                                        viewModel.openCloudCall(
+                                            cloudCallId = call.id,
+                                            cloudConversationId = call.conversationId,
+                                            peerUid = call.calleeUid,
+                                            peerName = call.calleeName,
+                                            callType = call.callType
+                                        )
+                                    },
+                                    onFallbackLocal = {
+                                        viewModel.startQuickSimulatedCall(peerTitle, "VIDEO")
+                                    }
+                                )
+                            },
+                            onStartVoiceCall = {
+                                cvm.startCloudCall(
+                                    conversationId = destination.conversationId,
+                                    memberUids = cloudConv?.memberUids ?: listOf(currentUserId),
+                                    callerName = myName,
+                                    calleeName = peerTitle,
+                                    callType = "VOICE",
+                                    onCreated = { call ->
+                                        viewModel.openCloudCall(
+                                            cloudCallId = call.id,
+                                            cloudConversationId = call.conversationId,
+                                            peerUid = call.calleeUid,
+                                            peerName = call.calleeName,
+                                            callType = call.callType
+                                        )
+                                    },
+                                    onFallbackLocal = {
+                                        viewModel.startQuickSimulatedCall(peerTitle, "VOICE")
+                                    }
+                                )
+                            },
+                            onShowMessage = viewModel::showMessage
+                        )
+                    }
+                }
+
                 is AppDestination.VideoCall -> {
+                    val liveCloudCall = remember(cloudCalls, destination.cloudCallId) {
+                        destination.cloudCallId?.let { id -> cloudCalls.firstOrNull { it.id == id } }
+                    }
+                    val myName = activeProfile.displayName.ifBlank { cloudUserDisplayName ?: "Member" }
                     VideoCallScreen(
                         call = destination,
-                        onSendInCallMessage = { msg -> viewModel.sendInCallMessage(destination, msg) },
+                        cloudCallStatus = if (destination.cloudCallId != null) {
+                            liveCloudCall?.status ?: "RINGING"
+                        } else null,
+                        onSendInCallMessage = { msg ->
+                            val cloudConvId = destination.cloudConversationId
+                            if (cloudConvId != null && cloudViewModel != null) {
+                                val members = liveCloudCall?.memberUids ?: listOf(currentUserId, destination.contactId)
+                                cloudViewModel.sendMessage(
+                                    conversationId = cloudConvId,
+                                    memberUids = members,
+                                    senderName = myName,
+                                    text = msg
+                                )
+                                viewModel.showMessage("Message sent to ${destination.contactName}")
+                            } else {
+                                viewModel.sendInCallMessage(destination, msg)
+                            }
+                        },
                         onEndCall = { seconds, qualityLabel ->
+                            destination.cloudCallId?.let { callId ->
+                                cloudViewModel?.endCloudCall(callId)
+                            }
                             viewModel.endAndLogCall(destination, seconds, qualityLabel)
                         }
                     )
@@ -491,7 +747,19 @@ fun AajChatApp(
                         onSetNotifyVideoCalls = viewModel::setNotifyVideoCalls,
                         onSetNotifyVoiceMessages = viewModel::setNotifyVoiceMessages,
                         onSetNotifyTextMessages = viewModel::setNotifyTextMessages,
-                        onShowMessage = viewModel::showMessage
+                        onShowMessage = viewModel::showMessage,
+                        cloudUserEmail = cloudUserEmail,
+                        isGuestMode = isGuestMode,
+                        onSignOut = {
+                            viewModel.setGuestModeEnabled(false)
+                            signOutFromGoogle(
+                                credentialManager = credentialManager,
+                                scope = scope
+                            )
+                        },
+                        onRequestGoogleSignIn = {
+                            viewModel.setGuestModeEnabled(false)
+                        }
                     )
                 }
             }
@@ -505,6 +773,62 @@ fun AajChatApp(
                     .align(Alignment.BottomCenter)
                     .windowInsetsPadding(WindowInsets.navigationBars)
                     .padding(bottom = 16.dp)
+            )
+        }
+
+        // Global incoming cross-device Cloud Call dialog
+        val ringing = incomingRingingCall
+        if (ringing != null && cloudViewModel != null && currentDestination !is AppDestination.VideoCall) {
+            val isVideo = ringing.callType == "VIDEO"
+            AlertDialog(
+                onDismissRequest = { /* Keep visible until answered or declined */ },
+                icon = {
+                    Icon(
+                        imageVector = if (isVideo) Icons.Rounded.Videocam else Icons.Rounded.Call,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                },
+                title = {
+                    Text(if (isVideo) "Incoming Video Call" else "Incoming Voice Call")
+                },
+                text = {
+                    Text("${ringing.callerName} is calling you on Vaibhav Calling Simulator.")
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            cloudViewModel.acceptCloudCall(ringing) {
+                                viewModel.openCloudCall(
+                                    cloudCallId = ringing.id,
+                                    cloudConversationId = ringing.conversationId,
+                                    peerUid = ringing.callerUid,
+                                    peerName = ringing.callerName,
+                                    callType = ringing.callType
+                                )
+                            }
+                        },
+                        modifier = Modifier.testTag("accept_incoming_cloud_call")
+                    ) {
+                        Icon(
+                            imageVector = if (isVideo) Icons.Rounded.Videocam else Icons.Rounded.Call,
+                            contentDescription = null
+                        )
+                        Text("  Accept")
+                    }
+                },
+                dismissButton = {
+                    OutlinedButton(
+                        onClick = { cloudViewModel.declineCloudCall(ringing) },
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error
+                        ),
+                        modifier = Modifier.testTag("decline_incoming_cloud_call")
+                    ) {
+                        Icon(imageVector = Icons.Rounded.CallEnd, contentDescription = null)
+                        Text("  Decline")
+                    }
+                }
             )
         }
     }

@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Forward
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -47,9 +48,11 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -58,6 +61,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
@@ -74,6 +78,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -90,6 +95,7 @@ import coil.compose.AsyncImage
 import com.example.data.ContactEntity
 import com.example.data.ConversationEntity
 import com.example.data.DecryptedMessage
+import com.example.media.StatusMediaHelper
 import com.example.media.VoiceMessagePlayer
 import com.example.media.VoiceMessageRecorder
 import com.example.ui.AajViewModel
@@ -97,11 +103,13 @@ import com.example.ui.components.EncryptedPill
 import com.example.ui.components.MonogramAvatar
 import com.example.ui.components.copyToClipboard
 import com.example.ui.components.formatClockTime
+import com.example.ui.components.shareMessage
 import com.example.ui.theme.CallEndRed
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.ReadReceiptBadgeBg
 import com.example.ui.theme.ReadReceiptDarkBlue
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -109,8 +117,10 @@ fun ChatThreadScreen(
     conversation: ConversationEntity?,
     contact: ContactEntity?,
     messages: List<DecryptedMessage>,
+    otherConversations: List<ConversationEntity> = emptyList(),
     onBack: () -> Unit,
     onSendMessage: (text: String, mediaUri: String?, mediaType: String?) -> Unit,
+    onForwardMessage: (targetConversationId: String, message: DecryptedMessage) -> Unit = { _, _ -> },
     onToggleReaction: (DecryptedMessage, String) -> Unit,
     onDeleteMessage: (String) -> Unit,
     onStartVideoCall: () -> Unit,
@@ -124,11 +134,13 @@ fun ChatThreadScreen(
     BackHandler(onBack = onBack)
 
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val recorder = remember { VoiceMessageRecorder(context) }
     val player = remember { VoiceMessagePlayer() }
 
     var inputText by remember { mutableStateOf("") }
     var inspectedMessage by remember { mutableStateOf<DecryptedMessage?>(null) }
+    var messageToForward by remember { mutableStateOf<DecryptedMessage?>(null) }
     var showOverflow by remember { mutableStateOf(false) }
     var showSecurityDialog by remember { mutableStateOf(false) }
     var isRecording by remember { mutableStateOf(false) }
@@ -142,7 +154,11 @@ fun ChatThreadScreen(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            onSendMessage("Shared an encrypted photo", uri.toString(), "IMAGE")
+            scope.launch {
+                val persisted = StatusMediaHelper.persistGalleryImage(context, uri)
+                val finalUri = persisted.getOrDefault(uri.toString())
+                onSendMessage("Shared an encrypted photo", finalUri, "IMAGE")
+            }
         }
     }
 
@@ -332,6 +348,25 @@ fun ChatThreadScreen(
                                     showSecurityDialog = true
                                 }
                             )
+                            val latestShareable = messages.lastOrNull {
+                                it.text.isNotBlank() || !it.mediaUri.isNullOrBlank()
+                            }
+                            if (latestShareable != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Share latest message") },
+                                    onClick = {
+                                        showOverflow = false
+                                        val ok = shareMessage(
+                                            context = context,
+                                            text = latestShareable.text,
+                                            mediaUri = latestShareable.mediaUri,
+                                            mediaType = latestShareable.mediaType,
+                                            chooserTitle = "Share with friends & family"
+                                        )
+                                        if (!ok) onShowMessage("No app available to share this message")
+                                    }
+                                )
+                            }
                             conversation?.let { conv ->
                                 DropdownMenuItem(
                                     text = { Text(if (conv.isPinned) "Unpin chat" else "Pin chat") },
@@ -656,6 +691,53 @@ fun ChatThreadScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    Button(
+                        onClick = {
+                            val ok = shareMessage(
+                                context = context,
+                                text = msg.text,
+                                mediaUri = msg.mediaUri,
+                                mediaType = msg.mediaType,
+                                chooserTitle = "Share with friends & family"
+                            )
+                            if (!ok) onShowMessage("No app available to share this message")
+                            inspectedMessage = null
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("message_share_button")
+                    ) {
+                        Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Share")
+                    }
+                    if (otherConversations.isNotEmpty()) {
+                        OutlinedButton(
+                            onClick = {
+                                messageToForward = msg
+                                inspectedMessage = null
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("message_forward_button")
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.Forward,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Forward")
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     TextButton(
                         onClick = {
                             copyToClipboard(context, "Message", msg.text)
@@ -683,6 +765,74 @@ fun ChatThreadScreen(
                         )
                         Spacer(Modifier.width(6.dp))
                         Text("Delete", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+        }
+    }
+
+    messageToForward?.let { msg ->
+        ModalBottomSheet(onDismissRequest = { messageToForward = null }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Forward to chat",
+                    style = MaterialTheme.typography.titleLarge
+                )
+                Text(
+                    text = "Choose a friend or group inside this app, or use Share to send via WhatsApp, SMS, or Email.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(4.dp))
+                otherConversations.forEach { target ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable {
+                                onForwardMessage(target.id, msg)
+                                messageToForward = null
+                            }
+                            .padding(vertical = 8.dp, horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        MonogramAvatar(
+                            name = target.title,
+                            colorHex = target.avatarColorHex,
+                            size = 42.dp,
+                            iconOverride = when (target.type) {
+                                "GROUP" -> Icons.Rounded.Groups
+                                "COMMUNITY_CHANNEL" -> Icons.Rounded.Forum
+                                else -> null
+                            }
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = target.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = target.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Forward,
+                            contentDescription = "Forward to ${target.title}",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
                     }
                 }
             }

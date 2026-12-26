@@ -1,0 +1,232 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBoundedStringList(value, minSize, maxSize) {
+      return value is list
+        && value.size() >= minSize
+        && value.size() <= maxSize
+        && (value.size() == 0 || value[0] is string);
+    }
+
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
+        && data.personalId is string && data.personalId.size() >= 3 && data.personalId.size() <= 40
+        && data.personalId.matches('^[a-zA-Z0-9_\\-]+$')
+        && (!('bio' in data) || (data.bio is string && data.bio.size() <= 200))
+        && (!('email' in data) || (data.email is string && data.email.size() <= 160))
+        && data.createdAt is timestamp && data.createdAt <= request.time
+        && data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidDirectoryEntry(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
+        && data.personalId is string && data.personalId.size() >= 3 && data.personalId.size() <= 40
+        && data.personalId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
+        && data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCloudConversation(data) {
+      return data.title is string && data.title.size() >= 1 && data.title.size() <= 80
+        && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128
+        && (!('creatorName' in data) || (data.creatorName is string && data.creatorName.size() <= 60))
+        && isBoundedStringList(data.memberUids, 1, 20)
+        && (!('lastMessagePreview' in data) || (data.lastMessagePreview is string && data.lastMessagePreview.size() <= 200))
+        && (!('lastMessageSenderUid' in data) || (data.lastMessageSenderUid is string && data.lastMessageSenderUid.size() <= 128))
+        && (!('lastMessageAt' in data) || (data.lastMessageAt is timestamp && data.lastMessageAt <= request.time))
+        && data.createdAt is timestamp && data.createdAt <= request.time
+        && data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCloudCall(data) {
+      return data.callerUid is string && data.callerUid.size() >= 1 && data.callerUid.size() <= 128
+        && data.callerName is string && data.callerName.size() >= 1 && data.callerName.size() <= 60
+        && data.calleeUid is string && data.calleeUid.size() >= 1 && data.calleeUid.size() <= 128
+        && data.calleeName is string && data.calleeName.size() >= 1 && data.calleeName.size() <= 60
+        && data.conversationId is string && data.conversationId.size() >= 1 && data.conversationId.size() <= 128
+        && data.callType is string && data.callType in ['VIDEO', 'VOICE']
+        && data.status is string && data.status in ['RINGING', 'ACCEPTED', 'DECLINED', 'ENDED']
+        && isBoundedStringList(data.memberUids, 2, 2)
+        && data.callerUid in data.memberUids
+        && data.calleeUid in data.memberUids
+        && data.createdAt is timestamp && data.createdAt <= request.time
+        && data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCloudMessage(data) {
+      return data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 60
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 2000
+        && isBoundedStringList(data.memberUids, 1, 20)
+        && isBoundedStringList(data.readByUids, 0, 20)
+        && (!('mediaType' in data) || (data.mediaType is string && data.mediaType in ['TEXT', 'IMAGE', 'VOICE', 'CALL_VIDEO', 'CALL_VOICE']))
+        && data.createdAt is timestamp && data.createdAt <= request.time
+        && data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // 1. Private User Profile (strictly owner-isolated for PII protection)
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserProfile(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().keys().hasAll(['userId', 'displayName', 'personalId', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['userId', 'displayName', 'personalId', 'bio', 'email', 'createdAt', 'updatedAt']);
+
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserProfile(incoming())
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'personalId', 'bio', 'email', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // 2. Public non-PII Personal ID directory (for finding friends by ID code)
+    match /directory/{personalId} {
+      allow get: if isSignedIn() && isValidId(personalId);
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+
+      allow create: if isSignedIn()
+        && isValidId(personalId)
+        && isValidDirectoryEntry(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().personalId == personalId
+        && incoming().keys().hasAll(['userId', 'personalId', 'displayName', 'updatedAt'])
+        && incoming().keys().hasOnly(['userId', 'personalId', 'displayName', 'updatedAt']);
+
+      allow update: if isSignedIn()
+        && isValidId(personalId)
+        && isValidDirectoryEntry(incoming())
+        && existing().userId == request.auth.uid
+        && incoming().userId == existing().userId
+        && incoming().personalId == existing().personalId
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(personalId) && existing().userId == request.auth.uid;
+    }
+
+    // 3. Shared real-time conversations
+    match /conversations/{convId} {
+      // Allow checking non-existent deterministic IDs so new direct chats can be created cleanly
+      allow get: if isSignedIn() && isValidId(convId) && (resource == null || request.auth.uid in existing().memberUids);
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+      allow create: if isSignedIn()
+        && isValidId(convId)
+        && isValidCloudConversation(incoming())
+        && incoming().createdByUid == request.auth.uid
+        && request.auth.uid in incoming().memberUids
+        && incoming().keys().hasAll(['title', 'createdByUid', 'memberUids', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['title', 'createdByUid', 'creatorName', 'memberUids', 'lastMessagePreview', 'lastMessageSenderUid', 'lastMessageAt', 'createdAt', 'updatedAt']);
+
+      allow update: if isSignedIn()
+        && isValidId(convId)
+        && isValidCloudConversation(incoming())
+        && request.auth.uid in existing().memberUids
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && (
+          // Action: Update last message metadata
+          incoming().diff(existing()).affectedKeys().hasOnly(['lastMessagePreview', 'lastMessageSenderUid', 'lastMessageAt', 'updatedAt'])
+          ||
+          // Action: Creator manages title or members (creator must remain member)
+          (existing().createdByUid == request.auth.uid
+            && incoming().createdByUid in incoming().memberUids
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'creatorName', 'memberUids', 'updatedAt']))
+        );
+
+      allow delete: if isSignedIn() && isValidId(convId) && existing().createdByUid == request.auth.uid;
+
+      // 4. Denormalized messages subcollection (flat reads/lists/updates, parent check on create)
+      match /messages/{messageId} {
+        allow get: if isSignedIn() && isValidId(convId) && isValidId(messageId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+        allow create: if isSignedIn()
+          && isValidId(convId)
+          && isValidId(messageId)
+          && isValidCloudMessage(incoming())
+          && incoming().senderUid == request.auth.uid
+          && request.auth.uid in incoming().memberUids
+          && incoming().keys().hasAll(['senderUid', 'senderName', 'text', 'memberUids', 'readByUids', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['senderUid', 'senderName', 'text', 'memberUids', 'mediaType', 'readByUids', 'createdAt', 'updatedAt'])
+          && exists(/databases/$(database)/documents/conversations/$(convId))
+          && request.auth.uid in get(/databases/$(database)/documents/conversations/$(convId)).data.memberUids;
+
+        allow update: if isSignedIn()
+          && isValidId(convId)
+          && isValidId(messageId)
+          && isValidCloudMessage(incoming())
+          && request.auth.uid in existing().memberUids
+          && incoming().senderUid == existing().senderUid
+          && incoming().memberUids == existing().memberUids
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['readByUids', 'updatedAt']);
+
+        allow delete: if isSignedIn() && isValidId(convId) && isValidId(messageId) && existing().senderUid == request.auth.uid;
+      }
+    }
+
+    // 5. Real-time cross-device voice & video call signaling
+    match /calls/{callId} {
+      allow get: if isSignedIn() && isValidId(callId) && (resource == null || request.auth.uid in existing().memberUids);
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+      allow create: if isSignedIn()
+        && isValidId(callId)
+        && isValidCloudCall(incoming())
+        && incoming().callerUid == request.auth.uid
+        && incoming().callerUid != incoming().calleeUid
+        && incoming().status == 'RINGING'
+        && incoming().keys().hasAll(['callerUid', 'callerName', 'calleeUid', 'calleeName', 'conversationId', 'callType', 'status', 'memberUids', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['callerUid', 'callerName', 'calleeUid', 'calleeName', 'conversationId', 'callType', 'status', 'memberUids', 'createdAt', 'updatedAt'])
+        && exists(/databases/$(database)/documents/conversations/$(incoming().conversationId))
+        && request.auth.uid in get(/databases/$(database)/documents/conversations/$(incoming().conversationId)).data.memberUids;
+
+      allow update: if isSignedIn()
+        && isValidId(callId)
+        && isValidCloudCall(incoming())
+        && request.auth.uid in existing().memberUids
+        && incoming().callerUid == existing().callerUid
+        && incoming().calleeUid == existing().calleeUid
+        && incoming().conversationId == existing().conversationId
+        && incoming().callType == existing().callType
+        && incoming().memberUids == existing().memberUids
+        && incoming().createdAt == existing().createdAt
+        && incoming().status in ['ACCEPTED', 'DECLINED', 'ENDED']
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(callId) && request.auth.uid in existing().memberUids;
+    }
+  }
+}

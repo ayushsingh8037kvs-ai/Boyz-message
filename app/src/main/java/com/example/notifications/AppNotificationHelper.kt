@@ -103,6 +103,10 @@ object AppNotificationHelper {
         return runtimeGranted && NotificationManagerCompat.from(context).areNotificationsEnabled()
     }
 
+    fun cancelCallNotification(context: Context) {
+        NotificationManagerCompat.from(context).cancel(NOTIF_ID_CALL)
+    }
+
     @SuppressLint("MissingPermission")
     fun showCallNotification(
         context: Context,

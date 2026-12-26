@@ -74,6 +74,7 @@ import com.example.data.PreferencesManager
 import com.example.data.ThemeMode
 import com.example.firebase.CloudMessagingRepository
 import com.example.firebase.CloudUiState
+import com.example.firebase.isFirebaseInitialized
 import com.example.firebase.signOutFromGoogle
 import com.example.notifications.AppNotificationHelper
 import com.example.ui.AajViewModel
@@ -113,7 +114,7 @@ class MainActivity : ComponentActivity() {
         val encryption = EncryptionManager(applicationContext)
         val prefs = PreferencesManager(applicationContext)
         val repository = AajRepository(db.aajDao(), encryption, prefs)
-        val cloudRepository = CloudMessagingRepository(applicationContext)
+        val firebaseReady = isFirebaseInitialized(applicationContext)
 
         setContent {
             val viewModel: AajViewModel = viewModel(factory = AajViewModel.factory(repository))
@@ -125,19 +126,28 @@ class MainActivity : ComponentActivity() {
                 ThemeMode.DARK -> true
             }
 
-            var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
-            DisposableEffect(Unit) {
-                val listener = FirebaseAuth.AuthStateListener { auth ->
-                    currentUser = auth.currentUser
+            var currentUser by remember(firebaseReady) {
+                mutableStateOf(if (firebaseReady) Firebase.auth.currentUser else null)
+            }
+            DisposableEffect(firebaseReady) {
+                if (!firebaseReady) {
+                    onDispose { }
+                } else {
+                    val listener = FirebaseAuth.AuthStateListener { auth ->
+                        currentUser = auth.currentUser
+                    }
+                    Firebase.auth.addAuthStateListener(listener)
+                    onDispose { Firebase.auth.removeAuthStateListener(listener) }
                 }
-                Firebase.auth.addAuthStateListener(listener)
-                onDispose { Firebase.auth.removeAuthStateListener(listener) }
             }
 
             AajChatTheme(darkTheme = darkTheme) {
                 val user = currentUser
-                if (user != null) {
+                if (firebaseReady && user != null) {
                     val uid = user.uid
+                    val cloudRepository = remember(applicationContext) {
+                        CloudMessagingRepository(applicationContext)
+                    }
                     key(uid) {
                         val cloudViewModel: CloudViewModel = viewModel(
                             key = uid,
@@ -169,7 +179,9 @@ class MainActivity : ComponentActivity() {
                     AuthScreen(
                         onAuthSuccess = {
                             viewModel.setGuestModeEnabled(false)
-                            currentUser = Firebase.auth.currentUser
+                            if (firebaseReady) {
+                                currentUser = Firebase.auth.currentUser
+                            }
                         },
                         onContinueAsGuest = {
                             viewModel.setGuestModeEnabled(true)

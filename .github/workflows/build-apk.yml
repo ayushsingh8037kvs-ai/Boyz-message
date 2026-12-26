@@ -129,10 +129,15 @@ jobs:
 
       - name: Build debug APK
         shell: bash
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
           set -euo pipefail
-          if [ ! -f "app/google-services.json" ]; then
-            echo "::warning::app/google-services.json is missing from the repository. Commit app/google-services.json so Google Sign-In and default_web_client_id resolve cleanly."
+          if [ ! -f "app/google-services.json" ] && [ -n "${GOOGLE_SERVICES_JSON_BASE64:-}" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
+            echo "Restored app/google-services.json from GOOGLE_SERVICES_JSON_BASE64 secret."
+          elif [ ! -f "app/google-services.json" ]; then
+            echo "::warning::app/google-services.json is missing from the repository. The debug APK will still build and Guest ID mode will work; commit app/google-services.json or set the GOOGLE_SERVICES_JSON_BASE64 secret to enable Google Sign-In and cloud sync."
           fi
           gradle :app:assembleDebug --stacktrace --no-daemon
 
